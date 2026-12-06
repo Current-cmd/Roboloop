@@ -39,13 +39,13 @@
     </inertial>
       <visual>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/base_link.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/base_link.stl"/>
         </geometry>
         <xacro:material_yaskawa_blue/>
       </visual>
       <collision>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/base_link.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/base_link.stl"/>
         </geometry>
       </collision>
     </link>
@@ -66,13 +66,13 @@
     </inertial>
       <visual>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_1.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_1.stl"/>
         </geometry>
         <xacro:material_yaskawa_blue/>
       </visual>
       <collision>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_1.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_1.stl"/>
         </geometry>
       </collision>
     </link>
@@ -93,13 +93,13 @@
     </inertial>
       <visual>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_2.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_2.stl"/>
         </geometry>
         <xacro:material_yaskawa_blue/>
       </visual>
       <collision>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_2.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_2.stl"/>
         </geometry>
       </collision>
     </link>
@@ -120,13 +120,13 @@
     </inertial>
       <visual>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_3.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_3.stl"/>
         </geometry>
         <xacro:material_yaskawa_blue/>
       </visual>
       <collision>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_3.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_3.stl"/>
         </geometry>
       </collision>
     </link>
@@ -147,13 +147,13 @@
     </inertial>
       <visual>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_4.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_4.stl"/>
         </geometry>
         <xacro:material_yaskawa_blue/>
       </visual>
       <collision>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_4.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_4.stl"/>
         </geometry>
       </collision>
     </link>
@@ -174,13 +174,13 @@
     </inertial>
       <visual>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_5.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_5.stl"/>
         </geometry>
         <xacro:material_yaskawa_blue/>
       </visual>
       <collision>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_5.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_5.stl"/>
         </geometry>
       </collision>
     </link>
@@ -201,13 +201,13 @@
     </inertial>
       <visual>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_6.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_6.stl"/>
         </geometry>
         <xacro:material_yaskawa_silver/>
       </visual>
       <collision>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/gp4/link_6.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/gp4/link_6.stl"/>
         </geometry>
       </collision>
     </link>
@@ -249,14 +249,14 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/eoat/D405_mount.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/eoat/D405_mount.stl"/>
         </geometry>
         <xacro:material_yaskawa_silver />
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/eoat/D405_mount.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/eoat/D405_mount.stl"/>
         </geometry>
       </collision>
     </link>
@@ -285,14 +285,14 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/eoat/D405.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/eoat/D405.stl"/>
         </geometry>
         <xacro:material_fanuc_black />
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/eoat/D405.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/eoat/D405.stl"/>
         </geometry>
       </collision>
     </link>
@@ -328,7 +328,7 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/eoat/tool_with_cam_gen35.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/eoat/tool_with_cam_gen35.stl"/>
         </geometry>
         <xacro:material_yaskawa_silver />
       </visual>

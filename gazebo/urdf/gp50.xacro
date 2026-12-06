@@ -41,7 +41,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/base_link.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/base_link.STL" />
       </geometry>
       <xacro:material_yaskawa_blue/>
     </visual>
@@ -51,7 +51,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/base_link.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/base_link.STL" />
       </geometry>
     </collision>
   </link>
@@ -77,7 +77,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_1.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_1.STL" />
       </geometry>
       <xacro:material_yaskawa_blue/>
     </visual>
@@ -87,7 +87,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_1.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_1.STL" />
       </geometry>
     </collision>
   </link>
@@ -126,7 +126,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_2.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_2.STL" />
       </geometry>
       <xacro:material_yaskawa_blue/>
     </visual>
@@ -136,7 +136,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_2.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_2.STL" />
       </geometry>
     </collision>
   </link>
@@ -175,7 +175,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_3.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_3.STL" />
       </geometry>
       <xacro:material_yaskawa_blue/>
     </visual>
@@ -185,7 +185,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_3.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_3.STL" />
       </geometry>
     </collision>
   </link>
@@ -224,7 +224,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_4.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_4.STL" />
       </geometry>
       <xacro:material_yaskawa_blue/>
     </visual>
@@ -234,7 +234,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_4.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_4.STL" />
       </geometry>
     </collision>
   </link>
@@ -273,7 +273,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_5.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_5.STL" />
       </geometry>
       <xacro:material_yaskawa_blue/>
     </visual>
@@ -283,7 +283,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_5.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_5.STL" />
       </geometry>
     </collision>
   </link>
@@ -322,7 +322,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_6.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_6.STL" />
       </geometry>
       <xacro:material_yaskawa_blue/>
     </visual>
@@ -332,7 +332,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="file://$(find robot_digital_twin)/meshes/gp50/link_6.STL" />
+          filename="package://robot_digital_twin/meshes/gp50/link_6.STL" />
       </geometry>
     </collision>
   </link>

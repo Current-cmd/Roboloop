@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+<!-- ros2_control description for the dual GP4 cell (ROS 2 Jazzy port).
+     use_mock_hardware=true  -> mock_components/GenericSystem (MoveIt demo / APEX-MR planning)
+     use_mock_hardware=false -> gz_ros2_control/GazeboSimSystem (Gazebo Harmonic)
+     Joints: <arm>_joint_1..6 plus the zero-range <arm>_fts_tool joint, which is part of the
+     MoveIt planning groups and therefore has to be owned by a controller as well. -->
+<robot xmlns:xacro="http://ros.org/wiki/xacro">
+
+  <xacro:macro name="gp4_r2c_joint" params="name initial:=0.0">
+    <joint name="${name}">
+      <command_interface name="position"/>
+      <state_interface name="position">
+        <param name="initial_value">${initial}</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:macro name="gp4_r2c_arm" params="arm_id">
+    <xacro:gp4_r2c_joint name="${arm_id}_joint_1"/>
+    <xacro:gp4_r2c_joint name="${arm_id}_joint_2"/>
+    <xacro:gp4_r2c_joint name="${arm_id}_joint_3"/>
+    <xacro:gp4_r2c_joint name="${arm_id}_joint_4"/>
+    <xacro:gp4_r2c_joint name="${arm_id}_joint_5" initial="-1.2058"/>
+    <xacro:gp4_r2c_joint name="${arm_id}_joint_6"/>
+    <xacro:gp4_r2c_joint name="${arm_id}_fts_tool"/>
+  </xacro:macro>
+
+  <xacro:macro name="dual_gp4_ros2_control" params="arm_ids use_mock_hardware controllers_file">
+    <xacro:property name="ids" value="${arm_ids.split()}"/>
+    <ros2_control name="DualGP4System" type="system">
+      <hardware>
+        <xacro:if value="${use_mock_hardware}">
+          <plugin>mock_components/GenericSystem</plugin>
+        </xacro:if>
+        <xacro:unless value="${use_mock_hardware}">
+          <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+        </xacro:unless>
+      </hardware>
+      <xacro:gp4_r2c_arm arm_id="${ids[0]}"/>
+      <xacro:gp4_r2c_arm arm_id="${ids[1]}"/>
+    </ros2_control>
+
+    <xacro:unless value="${use_mock_hardware}">
+      <gazebo>
+        <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+          <parameters>${controllers_file}</parameters>
+        </plugin>
+      </gazebo>
+    </xacro:unless>
+  </xacro:macro>
+</robot>

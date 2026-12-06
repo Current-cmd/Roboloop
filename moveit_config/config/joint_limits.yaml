@@ -1,80 +1,76 @@
 # joint_limits.yaml allows the dynamics properties specified in the URDF to be overwritten or augmented as needed
-
-# For beginners, we downscale velocity and acceleration limits.
-# You can always specify higher scaling factors (<= 1.0) in your motion requests.  # Increase the values below to 1.0 to always move at maximum speed.
+# ROS 2 port: acceleration limits are required by MoveIt 2 time parameterization.
+# Velocities are the URDF values (GP4 datasheet); accelerations are a conservative 5 rad/s^2.
 default_velocity_scaling_factor: 0.1
 default_acceleration_scaling_factor: 0.1
-
-# Specific joint properties can be changed with the keys [max_position, min_position, max_velocity, max_acceleration]
-# Joint limits can be turned off with [has_velocity_limits, has_acceleration_limits]
 joint_limits:
   left_arm_fts_tool:
-    has_velocity_limits: false
-    max_velocity: 16.2315620435
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 1.0
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   left_arm_joint_1:
-    has_velocity_limits: false
-    max_velocity: 16.2315620435
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 8.1158
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   left_arm_joint_2:
-    has_velocity_limits: false
-    max_velocity: 16.2315620435
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 8.1158
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   left_arm_joint_3:
-    has_velocity_limits: false
-    max_velocity: 18.3259571459
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 9.163
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   left_arm_joint_4:
-    has_velocity_limits: false
-    max_velocity: 19.7222205475
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 9.5993
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   left_arm_joint_5:
-    has_velocity_limits: false
-    max_velocity: 19.7222205475
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 9.512
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   left_arm_joint_6:
-    has_velocity_limits: false
-    max_velocity: 34.9065850399
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 17.4533
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   right_arm_fts_tool:
-    has_velocity_limits: false
-    max_velocity: 0
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 1.0
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   right_arm_joint_1:
-    has_velocity_limits: false
-    max_velocity: 16.2315620435
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 8.1158
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   right_arm_joint_2:
-    has_velocity_limits: false
-    max_velocity: 16.2315620435
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 8.1158
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   right_arm_joint_3:
-    has_velocity_limits: false
-    max_velocity: 18.3259571459
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 9.163
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   right_arm_joint_4:
-    has_velocity_limits: false
-    max_velocity: 19.7222205475
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 9.5993
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   right_arm_joint_5:
-    has_velocity_limits: false
-    max_velocity: 19.7222205475
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 9.512
+    has_acceleration_limits: true
+    max_acceleration: 5.0
   right_arm_joint_6:
-    has_velocity_limits: false
-    max_velocity: 34.9065850399
-    has_acceleration_limits: false
-    max_acceleration: 100
+    has_velocity_limits: true
+    max_velocity: 17.4533
+    has_acceleration_limits: true
+    max_acceleration: 5.0

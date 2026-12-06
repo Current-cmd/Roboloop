@@ -27,7 +27,7 @@
         rpy="0 0 ${pi/2}" />
       <geometry>
         <mesh scale="${scale} ${scale} ${scale}"
-          filename="file://$(find robot_digital_twin)/meshes/lego/b2x2.stl"/>
+          filename="package://robot_digital_twin/meshes/lego/b2x2.stl"/>
       </geometry>
       <material
         name="">
@@ -41,7 +41,7 @@
         rpy="0 0 ${pi/2}" />
       <geometry>
         <mesh scale="${scale} ${scale} ${scale}"
-          filename="file://$(find robot_digital_twin)/meshes/lego/b2x2.stl"/>
+          filename="package://robot_digital_twin/meshes/lego/b2x2.stl"/>
       </geometry>
     </collision> -->
     <gravity>0</gravity>

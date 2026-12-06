@@ -28,7 +28,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh scale="${scale} ${scale} ${scale}"
-          filename="file://$(find robot_digital_twin)/meshes/lego/base48x48.stl"/>
+          filename="package://robot_digital_twin/meshes/lego/base48x48.stl"/>
       </geometry>
       <material
         name="">
@@ -42,7 +42,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh scale="${scale} ${scale} ${scale}"
-          filename="file://$(find robot_digital_twin)/meshes/lego/base50x50.stl"/>
+          filename="package://robot_digital_twin/meshes/lego/base50x50.stl"/>
       </geometry>
     </collision> -->
     <gravity>0</gravity>

@@ -40,14 +40,14 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/base_link.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/base_link.stl"/>
         </geometry>
         <xacro:material_fanuc_gray28 />
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/base_link.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/base_link.stl"/>
         </geometry>
       </collision>
     </link>
@@ -69,14 +69,14 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_1.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_1.stl"/>
         </geometry>
         <xacro:material_fanuc_yellow />
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_1.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_1.stl"/>
         </geometry>
       </collision>
     </link>
@@ -98,14 +98,14 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_2.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_2.stl"/>
         </geometry>
         <xacro:material_fanuc_yellow />
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_2.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_2.stl"/>
         </geometry>
       </collision>
     </link>
@@ -127,14 +127,14 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_3.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_3.stl"/>
         </geometry>
         <xacro:material_fanuc_yellow />
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_3.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_3.stl"/>
         </geometry>
       </collision>
     </link>
@@ -156,14 +156,14 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_4.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_4.stl"/>
         </geometry>
         <xacro:material_fanuc_yellow />
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_4.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_4.stl"/>
         </geometry>
       </collision>
     </link>
@@ -185,14 +185,14 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_5.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_5.stl"/>
         </geometry>
         <xacro:material_fanuc_yellow />
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_5.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_5.stl"/>
         </geometry>
       </collision>
     </link>
@@ -214,14 +214,14 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_6.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_6.stl"/>
         </geometry>
         <xacro:material_fanuc_black />
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/lrmate200id_7L/link_6.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/lrmate200id_7L/link_6.stl"/>
         </geometry>
       </collision>
     </link>
@@ -262,14 +262,14 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/eoat/tool_base.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/eoat/tool_base.stl"/>
         </geometry>
         <xacro:material_fanuc_black />
       </visual>
       <!-- <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/eoat/tool_base.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/eoat/tool_base.stl"/>
         </geometry>
       </collision> -->
     </link>
@@ -298,14 +298,14 @@
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/eoat/L515.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/eoat/L515.stl"/>
         </geometry>
         <xacro:material_fanuc_black />
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="file://$(find robot_digital_twin)/meshes/eoat/L515.stl"/>
+          <mesh filename="package://robot_digital_twin/meshes/eoat/L515.stl"/>
         </geometry>
       </collision>
     </link>
