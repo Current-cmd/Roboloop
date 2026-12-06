@@ -2,6 +2,7 @@
 <!-- ros2_control description for the dual GP4 cell (ROS 2 Jazzy port).
      use_mock_hardware=true  -> mock_components/GenericSystem (MoveIt demo / APEX-MR planning)
      use_mock_hardware=false -> gz_ros2_control/GazeboSimSystem (Gazebo Harmonic)
+     Initial state = dual_arms ready_pose from the SRDF (as the ROS 1 fake controllers).
      Joints: <arm>_joint_1..6 plus the zero-range <arm>_fts_tool joint, which is part of the
      MoveIt planning groups and therefore has to be owned by a controller as well. -->
 <robot xmlns:xacro="http://ros.org/wiki/xacro">
@@ -21,7 +22,7 @@
     <xacro:gp4_r2c_joint name="${arm_id}_joint_2"/>
     <xacro:gp4_r2c_joint name="${arm_id}_joint_3"/>
     <xacro:gp4_r2c_joint name="${arm_id}_joint_4"/>
-    <xacro:gp4_r2c_joint name="${arm_id}_joint_5" initial="-1.2058"/>
+    <xacro:gp4_r2c_joint name="${arm_id}_joint_5" initial="-1.57"/>
     <xacro:gp4_r2c_joint name="${arm_id}_joint_6"/>
     <xacro:gp4_r2c_joint name="${arm_id}_fts_tool"/>
   </xacro:macro>
