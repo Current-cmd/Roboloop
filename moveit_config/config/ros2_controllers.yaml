@@ -15,7 +15,7 @@ left_arm_controller:
     command_interfaces: [position]
     state_interfaces: [position, velocity]
     allow_nonzero_velocity_at_trajectory_end: true
-    open_loop_control: true
+    interpolate_from_desired_state: true
     constraints:
       goal_time: 0.0
       stopped_velocity_tolerance: 0.0
@@ -26,7 +26,7 @@ right_arm_controller:
     command_interfaces: [position]
     state_interfaces: [position, velocity]
     allow_nonzero_velocity_at_trajectory_end: true
-    open_loop_control: true
+    interpolate_from_desired_state: true
     constraints:
       goal_time: 0.0
       stopped_velocity_tolerance: 0.0
