@@ -57,3 +57,28 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
 
 ## Change log for adapter_api.py
 - v1 (orchestrator): initial.
+- v1.1 (core builder, additive): `Mutant.scenario: str | None = None`, the dev scenario a mutant runs on
+  (default: first dev scenario; `roboloop mutate --scenario` overrides).
+
+## Core behaviour adapters can rely on (core builder)
+- Repo names are the directory names of `Adapter.repos`; `--repo NAME=PATH` and the mutation runner pass
+  the override to `build`/`prepare` as `repos[NAME]`. Always build paths from the `repos` argument, never
+  from module constants, or mutants will run the real checkout.
+- `build(repos)` argv runs with cwd = run dir, log in `logs/build.log`; non-zero exit = outcome
+  `check_failed:build` (exit 1). `run`/`verify` build by default (`--no-build` skips); `mutate` always builds.
+- `prepare(...)` gets an empty `work_dir` (`<run>/work`). The work dir and repo paths are normalised out of
+  the workspace digest, so put per-run files there.
+- The runner adds `progress_topic` and `action_status_topics` to `record_topics`, records with
+  `--include-hidden-topics`, and starts the recorder before the procs. Episode time 0 = recorder up,
+  before any proc starts. All procs share one process group, env adds `ROS_DOMAIN_ID`,
+  `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROBOLOOP_EPISODE` (sweep token).
+- Live watchdog: if `progress_topic` (or `progress_field` on it) does not change for `stall_s` after
+  ready, the episode ends at once with `stalled` (not `timeout`). With `done_when="timeout"`, reaching
+  the timeout is a normal end, not a `timeout` outcome.
+- `Episode.messages()` yields mcap_ros2 decoded objects (attribute access; sequences are lists; uint8[]
+  is bytes). Topics rosbag2 stored with an empty schema (seen for `action_msgs/msg/GoalStatusArray`)
+  are decoded from installed `.msg` files, so source the matching workspace before `rescore`.
+- `episode.json` keys checks may read: `ready, timed_out, stalled, stall, done_reason, timings
+  {t_ready, t_app_exit, t_end}, procs[{name, exit_code, exited_self, privileged}], launch (LaunchSpec as
+  dict), domain_id, start_ns, repos, protected, diffs`. A check that raises makes the episode `infra_error`.
+

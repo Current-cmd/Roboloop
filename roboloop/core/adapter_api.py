@@ -107,6 +107,7 @@ class Mutant:
     repo: Path
     patch: Path                           # applied in a scratch git worktree only
     expect: str                           # expected outcome label, e.g. "check_failed:action_results" or "stalled"
+    scenario: str | None = None           # dev scenario id to run it on (None = first dev scenario)  [v1.1]
 
 
 class Adapter(Protocol):
