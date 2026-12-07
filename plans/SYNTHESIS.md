@@ -171,6 +171,6 @@ Found by the planners from reading the code. Not fixed. Owned by the APEX-MR cod
 ## 10. Decisions taken (2026-12-07)
 
 1. **Split config approved:** agent-editable `roboloop.app.yaml` in the project repo, human-approved adapter in `Roboloop/adapters/<name>/`.
-2. **Adapter #2 = a MuJoCo arm task** (user's choice, replacing Nav2/TurtleBot3). Open: the exact task, and how it reaches ROS 2 (e.g. a mujoco ros2_control bridge), so it still differs enough from APEX-MR.
-3. **APEX-MR `kit_dir` and fixes 1–4:** pending (explanation requested).
+2. **Adapter #2 = single-arm MuJoCo pick-and-place through a ros2_control bridge** (replaces Nav2/TurtleBot3 in §5 and §7): real contact physics, MuJoCo-state ground truth, no MoveIt.
+3. **APEX-MR:** add `kit_dir` and fix the OMPL seed now; fix the ignored `execute()` result and keep the old behaviour as a mutant; wall-clock waits and headless Gazebo wait for M2.
 4. **Python core** confirmed.
