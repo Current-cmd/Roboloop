@@ -1,0 +1,4 @@
+limits:
+  max_speed: 1.0
+  max_accel: 2.0
+name: fake

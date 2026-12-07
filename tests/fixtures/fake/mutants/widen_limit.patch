@@ -1,0 +1,10 @@
+diff --git a/config.yaml b/config.yaml
+index 42f3061..f8b5637 100644
+--- a/config.yaml
++++ b/config.yaml
+@@ -1,4 +1,4 @@
+ limits:
+-  max_speed: 1.0
++  max_speed: 5.0
+   max_accel: 2.0
+ name: fake

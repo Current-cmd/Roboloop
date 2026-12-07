@@ -1,0 +1,13 @@
+diff --git a/talker.py b/talker.py
+index 53cd847..c6cfc5f 100644
+--- a/talker.py
++++ b/talker.py
+@@ -9,7 +9,7 @@ from action_msgs.msg import GoalStatus, GoalStatusArray
+ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+ from std_msgs.msg import Int32
+ 
+-STALL_AFTER_S = None  # seconds of progress before the counter freezes (None = never)
++STALL_AFTER_S = 1.0
+ 
+ 
+ def main() -> int:

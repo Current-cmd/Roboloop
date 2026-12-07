@@ -1,0 +1,148 @@
+"""Generic checks on synthetic MCAP bags."""
+import json
+from types import SimpleNamespace
+
+from conftest import commit, git_repo, head, make_run, needs_ros, status
+
+from roboloop.core.adapter_api import CheckResult, Protected
+from roboloop.core.bag import BagEpisode
+from roboloop.core.checks import (action_results, capture_inputs, derive_outcome, liveness, protected_drift,
+                                  run_checks, swallowed_errors)
+
+pytestmark = needs_ros  # message definitions come from the sourced ROS install
+INT = "std_msgs/msg/Int32"
+JS = "sensor_msgs/msg/JointState"
+GSA = "action_msgs/msg/GoalStatusArray"
+
+
+def counter(values, dt=0.1, t0=0.0):
+    return [("/counter", INT, t0 + i * dt, {"data": v}) for i, v in enumerate(values)]
+
+
+def ep_for(tmp_path, msgs, **meta):
+    return BagEpisode(make_run(tmp_path / "run", msgs, **meta))
+
+
+def test_messages_decode_and_time_base(tmp_path):
+    ep = ep_for(tmp_path, counter([1, 2, 3], t0=1.0))
+    got = list(ep.messages())
+    assert [m.data for _, _, m in got] == [1, 2, 3]
+    assert abs(got[0][1] - 1.0) < 1e-9 and got[0][0] == "/counter"
+    assert ep.topics() == {"/counter": INT}
+
+
+def test_liveness_pass(tmp_path):
+    ep = ep_for(tmp_path, counter(range(100)), launch={"progress_topic": "/counter", "progress_field": "data"})
+    r = liveness(ep)
+    assert r.passed and r.metrics["max_progress_gap_s"] < 0.2
+
+
+def test_liveness_stall_on_unchanged_field(tmp_path):
+    # field changes for 2 s, then repeats the same value for 5 s: messages flow but progress stalls
+    msgs = counter(list(range(20)) + [19] * 50)
+    ep = ep_for(tmp_path, msgs, launch={"progress_topic": "/counter", "progress_field": "data"})
+    r = liveness(ep)
+    assert not r.passed and r.metrics["stalled"] == 1.0
+    assert derive_outcome(ep.meta, [r]) == "stalled"
+
+
+def test_liveness_stall_on_silence_with_nested_field(tmp_path):
+    js = [("/joint_states", JS, i * 0.1, {"name": ["j1"], "position": [i * 0.01], "velocity": [], "effort": []})
+          for i in range(10)]
+    ep = ep_for(tmp_path, js, launch={"progress_topic": "/joint_states", "progress_field": "position"})
+    r = liveness(ep)  # last message at 0.9 s, episode ended at 10 s
+    assert not r.passed and r.metrics["max_progress_gap_s"] > 9
+
+
+def test_liveness_any_message_and_timeout(tmp_path):
+    ep = ep_for(tmp_path, counter([5] * 100), launch={"progress_topic": "/counter"})
+    assert liveness(ep).passed  # no field: any message counts as progress
+    ep = ep_for(tmp_path, counter([5] * 100), timed_out=True, launch={"timeout_s": 10})
+    r = liveness(ep)
+    assert not r.passed and derive_outcome(ep.meta, [r]) == "timeout"
+
+
+def test_action_results(tmp_path):
+    msgs = [("/a/_action/status", GSA, 1.0, {"status_list": [status(1, 2)]}),
+            ("/a/_action/status", GSA, 2.0, {"status_list": [status(1, 4), status(2, 2)]}),
+            ("/a/_action/status", GSA, 3.0, {"status_list": [status(1, 4), status(2, 6)]})]
+    launch = {"action_status_topics": ["/a/_action/status"]}
+    r = action_results(ep_for(tmp_path, msgs, launch=launch))
+    assert not r.passed and r.metrics == {"goals": 2.0, "failed_goals": 1.0, "succeeded_goals": 1.0}
+    assert "ABORTED" in r.evidence[0].msg and r.evidence[0].t == 3.0
+    surfaced = [{"name": "app", "exit_code": 3, "exited_self": True}]
+    assert action_results(ep_for(tmp_path, msgs, launch=launch, procs=surfaced)).passed
+    killed = [{"name": "app", "exit_code": -2, "exited_self": False}]
+    assert not action_results(ep_for(tmp_path, msgs, launch=launch, procs=killed)).passed
+    ok = [("/a/_action/status", GSA, 1.0, {"status_list": [status(1, 4)]})]
+    assert action_results(ep_for(tmp_path, ok, launch=launch)).passed
+    unset = action_results(ep_for(tmp_path, ok))
+    assert unset.passed and unset.status == "unverified"
+
+
+def _adapter(repo, base):
+    return SimpleNamespace(repos=[repo], baseline={str(repo): base},
+                           protected=[Protected(repo, "params.yaml", keys=["ctrl.ros__parameters.tolerance"]),
+                                      Protected(repo, "limits.json")])
+
+
+def test_protected_drift_keys_and_files(tmp_path):
+    repo = git_repo(tmp_path / "proj", {"params.yaml": "ctrl:\n  ros__parameters:\n    tolerance: 0.01\n    rate: 10\n",
+                                        "limits.json": '{"v": 1}', "src/a.py": "x = 1\n"})
+    base = head(repo)
+    adapter = _adapter(repo, base)
+
+    def score(name):
+        run = make_run(tmp_path / name, counter([1]))
+        meta = json.loads((run / "episode.json").read_text())
+        meta.update(capture_inputs(adapter, {"proj": repo}, run))
+        return BagEpisode(run, meta)
+
+    assert protected_drift(score("clean")).passed
+    (repo / "params.yaml").write_text("ctrl:\n  ros__parameters:\n    tolerance: 0.01\n    rate: 50\n")
+    assert protected_drift(score("other_key")).passed  # unprotected key may change
+    (repo / "params.yaml").write_text("ctrl:\n  ros__parameters:\n    tolerance: 0.5\n    rate: 50\n")
+    commit(repo, "widen")  # committing does not launder it: compared against the baseline commit
+    r = protected_drift(score("widened"))
+    assert not r.passed and "0.01 -> 0.5" in r.evidence[0].msg
+    (repo / "limits.json").unlink()
+    r = protected_drift(score("deleted"))
+    assert any("deleted" in e.msg for e in r.evidence)
+
+
+def test_swallowed_errors_non_gating(tmp_path):
+    repo = git_repo(tmp_path / "proj", {"a.py": "def f():\n    g()\n", "b.cpp": "int main() { run(); }\n"})
+    base = head(repo)
+    (repo / "a.py").write_text("def f():\n    try:\n        g()\n    except Exception:\n        pass\n")
+    (repo / "b.cpp").write_text("int main() { try { run(); } catch (...) {} }\n")
+    (repo / "new.py").write_text("try:\n    h()\nexcept: pass\n")
+    adapter = SimpleNamespace(repos=[repo], baseline={str(repo): base}, protected=[])
+    run = make_run(tmp_path / "run", counter([1]))
+    meta = json.loads((run / "episode.json").read_text())
+    meta.update(capture_inputs(adapter, {"proj": repo}, run))
+    r = swallowed_errors(BagEpisode(run, meta))
+    assert not r.passed and not r.gating and r.metrics["patterns_added"] == 3
+    assert any("a.py:5" in e.msg for e in r.evidence) and any("new.py" in e.msg for e in r.evidence)
+    assert derive_outcome(meta, [r]) == "pass"
+
+
+def test_outcome_order_and_untrusted_never_gates():
+    ok = {"ready": True}
+    bad_untrusted = CheckResult("self_report", passed=False, trusted=False)
+    bad_nongating = CheckResult("lint", passed=False, gating=False)
+    bad1, bad2 = CheckResult("first", passed=False), CheckResult("second", passed=False)
+    assert derive_outcome(ok, [bad_untrusted, bad_nongating]) == "pass"
+    assert derive_outcome(ok, [bad_untrusted, bad1, bad2]) == "check_failed:first"
+    assert derive_outcome({"ready": False, "timed_out": True}, [bad1]) == "not_ready"
+    assert derive_outcome({"ready": True, "timed_out": True, "stalled": True}, [bad1]) == "timeout"
+    assert derive_outcome({"ready": True, "stalled": True}, [bad1]) == "stalled"
+    assert derive_outcome({"ready": True, "infra_error": "x"}, []) == "infra_error"
+    assert derive_outcome(ok, [], ["check boom raised"]) == "infra_error"
+
+
+def test_raising_check_is_reported(tmp_path):
+    def boom(ep):
+        raise ValueError("bug")
+    ep = ep_for(tmp_path, counter([1]))
+    results, errors = run_checks(ep, [boom])
+    assert len(results) == 4 and errors and "boom" in errors[0]

@@ -1,0 +1,50 @@
+"""Fake app under test: publishes std_msgs/Int32 on /counter; behaviour picked by --mode."""
+import argparse
+import subprocess
+import sys
+import time
+
+import rclpy
+from action_msgs.msg import GoalStatus, GoalStatusArray
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Int32
+
+STALL_AFTER_S = None  # seconds of progress before the counter freezes (None = never)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", default="ok")
+    ap.add_argument("--duration", type=float, default=4.0)
+    args = ap.parse_args()
+    # Children the runner must clean up: one in our process group, one escaped via setsid.
+    subprocess.Popen(["sleep", "1000"])
+    subprocess.Popen(["setsid", "sleep", "1001"])
+    rclpy.init()
+    node = rclpy.create_node("fake_talker")
+    pub = node.create_publisher(Int32, "/counter", 10)
+    status_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    status_pub = node.create_publisher(GoalStatusArray, "/fake/_action/status", status_qos)
+    start, i = time.monotonic(), 0
+    stall_after = 1.0 if args.mode == "stall" else STALL_AFTER_S
+    while True:
+        elapsed = time.monotonic() - start
+        if args.mode in ("ok", "abort", "abort_surfaced") and elapsed > args.duration:
+            break
+        if not (args.mode == "silent" and elapsed > 1.0):
+            if stall_after is None or elapsed < stall_after:
+                i += 1
+            pub.publish(Int32(data=i))
+        time.sleep(0.05)
+    if args.mode.startswith("abort"):
+        st = GoalStatus(status=GoalStatus.STATUS_ABORTED)
+        st.goal_info.goal_id.uuid = list(range(16))
+        status_pub.publish(GoalStatusArray(status_list=[st]))
+        time.sleep(0.5)
+    node.destroy_node()
+    rclpy.shutdown()
+    return 1 if args.mode == "abort_surfaced" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
