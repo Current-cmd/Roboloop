@@ -81,20 +81,33 @@ def liveness(ep) -> CheckResult:
         res.evidence.append(Evidence(st.get("t", 0.0), f"live watchdog: no progress for {st.get('idle_s')}s"))
     topic, field = launch.get("progress_topic"), launch.get("progress_field")
     if topic and ep.meta.get("ready"):
+        # Gaps are measured on the bag clock only (recorder receive times): between changes, and from
+        # the last change to the last message on the topic (a publisher stuck on one value). A quiet
+        # tail before the app exits by itself is shutdown, not a stall. Only when the episode was ended
+        # by Roboloop (timeout/stall/kill) is the tail up to t_end (runner clock) counted too.
         t_ready = t.get("t_ready", 0.0)
-        t_stop = t.get("t_app_exit", t.get("t_end"))
-        last_change, last_value, count, max_gap, gap_at = t_ready, object(), 0, 0.0, t_ready
+        t_stop = t.get("t_app_exit")
+        last_change, last_value, last_msg, count, max_gap, gap_at = t_ready, object(), None, 0, 0.0, t_ready
         for _, ts, msg in ep.messages([topic]):
-            if ts < t_ready or (t_stop is not None and ts > t_stop):
-                continue
+            if t_stop is not None and ts > t_stop + 1.0:
+                break  # settle window after the app exited (other publishers may still run)
             value = _field(msg, field) if field else None
-            if field is None or value != last_value:
+            changed = field is None or value != last_value
+            if ts <= t_ready:  # anchor on the last message before ready, don't measure
+                last_change, last_value = ts, value
+                continue
+            last_msg = ts
+            if changed:
                 if ts - last_change > max_gap:
                     max_gap, gap_at = ts - last_change, last_change
                 last_change, last_value = ts, value
                 count += 1
-        if t_stop is not None and t_stop - last_change > max_gap:
-            max_gap, gap_at = t_stop - last_change, last_change
+        tail_end = last_msg
+        app = (ep.meta.get("procs") or [{}])[0]
+        if not app.get("exited_self") and t.get("t_end") is not None:
+            tail_end = max(tail_end or 0.0, t["t_end"])
+        if tail_end is not None and tail_end - last_change > max_gap:
+            max_gap, gap_at = tail_end - last_change, last_change
         res.metrics.update(progress_changes=float(count), max_progress_gap_s=round(max_gap, 3))
         if max_gap > stall_s:
             res.passed = False

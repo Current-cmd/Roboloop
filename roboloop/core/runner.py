@@ -158,6 +158,13 @@ def _wait_for_text(path: Path, text: str, timeout_s: float, proc: subprocess.Pop
     return False
 
 
+def recorder_subscribed(rec_log: Path, topics: list[str]) -> bool:
+    if not topics:
+        return True
+    text = rec_log.read_text(errors="replace") if rec_log.exists() else ""
+    return all(f"Subscribed to topic '{t}'" in text for t in topics)
+
+
 def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: str | None = None) -> dict:
     """Run one episode and return the runner part of episode.json. Raises InfraError on host failure."""
     logs = run_dir / "logs"
@@ -221,6 +228,9 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
             os.set_blocking(monitor.stdout.fileno(), False)
 
             app = procs[0] if procs else None
+            # Ready also means the recorder has subscribed to every recorded ready/progress topic; under
+            # load its discovery can lag the monitor's by seconds and the start of the episode is lost.
+            must_record = [t for t in [*spec.ready.topics, spec.progress_topic] if t and t in record_topics]
             topics_ready = False
             ready_deadline = time.monotonic() + spec.ready.timeout_s
             run_deadline = None
@@ -244,7 +254,8 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
                     if app is not None and app.poll() is not None:
                         meta["done_reason"] = "app_exit_before_ready"
                         break
-                    if topics_ready and (spec.ready.cmd is None or subprocess.run(
+                    if topics_ready and recorder_subscribed(rec_log, must_record) and (
+                            spec.ready.cmd is None or subprocess.run(
                             spec.ready.cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             timeout=30).returncode == 0):
                         meta["ready"] = True

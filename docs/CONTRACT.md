@@ -75,6 +75,13 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
 - Live watchdog: if `progress_topic` (or `progress_field` on it) does not change for `stall_s` after
   ready, the episode ends at once with `stalled` (not `timeout`). With `done_when="timeout"`, reaching
   the timeout is a normal end, not a `timeout` outcome.
+- Ready = every `ReadyProbe.topics` topic seen by the monitor AND the recorder has subscribed to each
+  recorded ready/progress topic (under load its discovery lags by seconds). Procs all start together, so
+  an app that acts immediately can still lose its first seconds: list a topic the app publishes only once
+  up (or a sim topic) in `ReadyProbe.topics`, and don't judge what happens before `t_ready`.
+- Offline liveness measures gaps on the bag clock only: between changes of the progress signal, and from
+  the last change to the last message on the topic (catches a publisher stuck on one value). A quiet tail
+  before the app exits by itself is shutdown, not a stall; the live watchdog covers silence while alive.
 - `Episode.messages()` yields mcap_ros2 decoded objects (attribute access; sequences are lists; uint8[]
   is bytes). Topics rosbag2 stored with an empty schema (seen for `action_msgs/msg/GoalStatusArray`)
   are decoded from installed `.msg` files, so source the matching workspace before `rescore`.

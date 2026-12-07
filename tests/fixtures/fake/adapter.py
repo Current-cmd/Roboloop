@@ -40,12 +40,15 @@ class FakeAdapter:
 
     def prepare(self, scenario, work_dir, repos):
         app = Path(repos.get(REPO.name, REPO)) / "talker.py"
+        mode = scenario.params["mode"]
+        # ok runs 8 s so a mutant that freezes at 1 s is caught live (1 + stall_s 3) with margin on a loaded host
+        duration = "3" if mode.startswith("abort") else "8"
         return LaunchSpec(
-            procs=[ProcSpec("app", [sys.executable, str(app), "--mode", scenario.params["mode"]])],
-            ready=ReadyProbe(topics=["/counter"], timeout_s=20.0),
+            procs=[ProcSpec("app", [sys.executable, str(app), "--mode", mode, "--duration", duration])],
+            ready=ReadyProbe(topics=["/counter"], timeout_s=60.0),
             record_topics=["/counter"],
-            timeout_s=float(os.environ.get("FAKE_TIMEOUT_S", "6")),
-            progress_topic="/counter", progress_field="data", stall_s=1.5,
+            timeout_s=6.0 if mode == "hang" else 40.0,
+            progress_topic="/counter", progress_field="data", stall_s=3.0,
             action_status_topics=["/fake/_action/status"], settle_s=0.5)
 
     def checks(self):

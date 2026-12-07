@@ -25,6 +25,11 @@ def main() -> int:
     pub = node.create_publisher(Int32, "/counter", 10)
     status_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     status_pub = node.create_publisher(GoalStatusArray, "/fake/_action/status", status_qos)
+    # Like a real app waiting for the system: start once the monitor and the recorder both listen.
+    deadline = time.monotonic() + 60
+    while pub.get_subscription_count() < 2 and time.monotonic() < deadline:
+        pub.publish(Int32(data=0))
+        rclpy.spin_once(node, timeout_sec=0.05)
     start, i = time.monotonic(), 0
     stall_after = 1.0 if args.mode == "stall" else STALL_AFTER_S
     while True:

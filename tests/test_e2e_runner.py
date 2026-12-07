@@ -70,7 +70,7 @@ def test_timeout(env):
 def test_stalled_publisher(env):
     code, run_dir, meta = run(env, "stall")
     assert (code, meta["outcome"]) == (1, "stalled")
-    assert meta["timings"]["t_end"] < 6  # ended by the watchdog, well before the timeout
+    assert meta["done_reason"] == "stalled" and meta["stalled"]  # ended by the live watchdog, not the timeout
     assert_clean(meta)
 
 

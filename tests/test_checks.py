@@ -49,9 +49,28 @@ def test_liveness_stall_on_unchanged_field(tmp_path):
 def test_liveness_stall_on_silence_with_nested_field(tmp_path):
     js = [("/joint_states", JS, i * 0.1, {"name": ["j1"], "position": [i * 0.01], "velocity": [], "effort": []})
           for i in range(10)]
-    ep = ep_for(tmp_path, js, launch={"progress_topic": "/joint_states", "progress_field": "position"})
-    r = liveness(ep)  # last message at 0.9 s, episode ended at 10 s
+    launch = {"progress_topic": "/joint_states", "progress_field": "position"}
+    killed = [{"name": "app", "exit_code": -9, "exited_self": False}]
+    r = liveness(ep_for(tmp_path, js, launch=launch, procs=killed))  # silent from 0.9 s until killed at 10 s
     assert not r.passed and r.metrics["max_progress_gap_s"] > 9
+    # same bag, but the app exited by itself at 10 s: a quiet tail before exit is shutdown, not a stall
+    r = liveness(ep_for(tmp_path, js, launch=launch, timings={"t_app_exit": 10.0}))
+    assert r.passed
+
+
+def test_liveness_frozen_value_until_self_exit(tmp_path):
+    # keeps publishing the same value until it exits by itself: alive without progress -> stalled
+    msgs = counter(list(range(10)) + [9] * 60)
+    r = liveness(ep_for(tmp_path, msgs, launch={"progress_topic": "/counter", "progress_field": "data"},
+                        timings={"t_app_exit": 7.0}))
+    assert not r.passed and r.metrics["max_progress_gap_s"] > 5
+
+
+def test_liveness_ignores_runner_clock_skew(tmp_path):
+    # runner noticed the exit 3 s after the last message (loaded host): must not count as a gap
+    r = liveness(ep_for(tmp_path, counter(range(40)), launch={"progress_topic": "/counter", "progress_field": "data"},
+                        timings={"t_app_exit": 6.9, "t_end": 7.5}))
+    assert r.passed and r.metrics["max_progress_gap_s"] < 0.2
 
 
 def test_liveness_any_message_and_timeout(tmp_path):
