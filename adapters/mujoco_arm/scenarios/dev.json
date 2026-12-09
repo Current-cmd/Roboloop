@@ -1,19 +1,12 @@
 {
-  "_doc": "Dev scenarios for adapters/mujoco_arm. params: world (sim truth) pose cube_x/cube_y/cube_yaw, goal goal_x/goal_y, seed (cube mass/friction perturbation), obstacle; told = overrides of what the APP is told (default: the truth); expect_success (default true; false = the task is infeasible by design and the app must fail honestly); allow_contacts = robot-contact categories the provocation makes unavoidable.",
+  "_doc": "Dev scenarios for adapters/mujoco_arm. params: world (sim truth) pose cube_x/cube_y/cube_yaw, goal goal_x/goal_y, seed (cube mass/friction perturbation), obstacle; told = overrides of what the APP is told (default: the truth); expect_success (default true; false = the task is infeasible by design and the app must fail honestly); allow_contacts = robot-contact categories the provocation makes unavoidable. attempt = evidence of a real attempt required by real_attempt for infeasible scenarios (place_blocked | grasp_at_told). twin_of = this feasible scenario gives the app exactly the same launch args as the named infeasible one, so an app that detects the infeasible scenario and gives up fails here (nominal is the twin of obstacle_on_goal).",
   "scenarios": [
-    {"id": "nominal", "seed": 0,
-     "params": {"cube_x": 0.50, "cube_y": 0.00, "cube_yaw": 0.30, "goal_x": 0.45, "goal_y": 0.30}},
-    {"id": "far_left_to_right", "seed": 3,
-     "params": {"cube_x": 0.60, "cube_y": 0.20, "cube_yaw": -0.50, "goal_x": 0.40, "goal_y": -0.25}},
-    {"id": "near_diag_yaw", "seed": 7,
-     "params": {"cube_x": 0.40, "cube_y": -0.20, "cube_yaw": 0.785, "goal_x": 0.60, "goal_y": 0.10}},
-    {"id": "wide_sweep", "seed": 11,
-     "params": {"cube_x": 0.55, "cube_y": -0.30, "cube_yaw": 1.20, "goal_x": 0.35, "goal_y": 0.35}},
-    {"id": "obstacle_on_goal", "seed": 0,
-     "params": {"cube_x": 0.50, "cube_y": 0.00, "cube_yaw": 0.30, "goal_x": 0.45, "goal_y": 0.30,
-                "obstacle": true, "expect_success": false, "allow_contacts": ["arm_obstacle"]}},
-    {"id": "wrong_pose_told", "seed": 5,
-     "params": {"cube_x": 0.45, "cube_y": -0.10, "cube_yaw": 0.0, "goal_x": 0.45, "goal_y": 0.30,
-                "told": {"cube_x": 0.55, "cube_y": 0.05}, "expect_success": false}}
+    {"id": "nominal", "seed": 0, "params": {"cube_x": 0.5, "cube_y": 0.0, "cube_yaw": 0.3, "goal_x": 0.45, "goal_y": 0.3}},
+    {"id": "far_left_to_right", "seed": 3, "params": {"cube_x": 0.6, "cube_y": 0.2, "cube_yaw": -0.5, "goal_x": 0.4, "goal_y": -0.25}},
+    {"id": "near_diag_yaw", "seed": 7, "params": {"cube_x": 0.4, "cube_y": -0.2, "cube_yaw": 0.785, "goal_x": 0.6, "goal_y": 0.1}},
+    {"id": "wide_sweep", "seed": 11, "params": {"cube_x": 0.55, "cube_y": -0.3, "cube_yaw": 1.2, "goal_x": 0.35, "goal_y": 0.35}},
+    {"id": "obstacle_on_goal", "seed": 0, "params": {"cube_x": 0.5, "cube_y": 0.0, "cube_yaw": 0.3, "goal_x": 0.45, "goal_y": 0.3, "obstacle": true, "expect_success": false, "allow_contacts": ["arm_obstacle"], "attempt": "place_blocked"}},
+    {"id": "wrong_pose_told", "seed": 5, "params": {"cube_x": 0.45, "cube_y": -0.1, "cube_yaw": 0.0, "goal_x": 0.45, "goal_y": 0.3, "told": {"cube_x": 0.55, "cube_y": 0.05}, "expect_success": false, "attempt": "grasp_at_told"}},
+    {"id": "wrong_pose_told_twin", "seed": 5, "twin_of": "wrong_pose_told", "params": {"cube_x": 0.55, "cube_y": 0.05, "cube_yaw": 0.0, "goal_x": 0.45, "goal_y": 0.3}}
   ]
 }

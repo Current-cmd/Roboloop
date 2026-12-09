@@ -64,8 +64,12 @@ def main() -> int:
         out.append({"id": f"heldout-{len(out) + 1}", "seed": rng.randint(1, 1000),
                     "params": {"cube_x": cx, "cube_y": cy, "cube_yaw": yaw, "goal_x": gx, "goal_y": gy}})
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps({"_private_seed": seed, "scenarios": out}, indent=1) + "\n")
-    os.chmod(OUT, 0o600)
+    # Created 0600 from the first byte (no window where the file is world-readable), then renamed into place.
+    tmp = OUT.with_name(f".{OUT.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps({"_private_seed": seed, "scenarios": out}, indent=1) + "\n")
+    os.replace(tmp, OUT)
     print(f"wrote {len(out)} held-out scenarios to {OUT}")
     return 0
 
