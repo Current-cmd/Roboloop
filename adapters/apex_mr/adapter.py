@@ -71,6 +71,12 @@ def _sourced(install: Path, argv: list[str]) -> list[str]:
     chain = [f"source {shlex.quote(ROS_SETUP)}", f"source {shlex.quote(str(MAIN_WS / 'install' / 'setup.bash'))}"]
     if install != MAIN_WS / "install":
         chain.append(f"source {shlex.quote(str(install / 'setup.bash'))}")
+    # never fall back silently to another apex_mr install (e.g. an overlay the sandbox could not read):
+    # the checkout's own apex_mr must be the first apex_mr on AMENT_PREFIX_PATH (setup scripts skip what
+    # they cannot read)
+    pkg = shlex.quote(str(install / "apex_mr"))
+    chain.append(f'[ "$(echo "$AMENT_PREFIX_PATH" | tr : "\\n" | grep -m1 "/apex_mr$")" = {pkg} ] || '
+                 f'{{ echo "roboloop: apex_mr install {pkg} is not the one in use" >&2; exit 5; }}')
     return ["bash", "-c", " && ".join(chain) + " && exec " + _sh(*argv)]
 
 
@@ -141,8 +147,12 @@ class ApexMrAdapter:
             monitor += ["--topic", topic]
         for service in MONITOR_SERVICES:
             monitor += ["--service", service]
+        app = ProcSpec("app", _sourced(install, [py, str(SCRIPTS / "run_app.py"), "--", *launch]))
+        # the sandbox masks ~/.cache/roboloop: expose an out-of-tree build (install + the build dir its
+        # symlink-install points into) read-only (core v1.3 ProcSpec.ro_paths)
+        app.ro_paths = [install.parent] if install != MAIN_WS / "install" else []
         procs = [
-            ProcSpec("app", _sourced(install, [py, str(SCRIPTS / "run_app.py"), "--", *launch])),
+            app,
             ProcSpec("robot_stack", _sourced(MAIN_WS / "install", [
                 "ros2", "launch", "dual_gp4_moveit_config", "demo.launch.py", "use_rviz:=false"]), privileged=True),
             ProcSpec("set_pose_proxy", _sourced(MAIN_WS / "install", [py, str(SCRIPTS / "set_pose_proxy.py")]),

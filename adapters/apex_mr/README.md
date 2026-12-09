@@ -50,7 +50,11 @@ by the stall watchdog.
 C++ edits you must rebuild `~/ros2_ws` yourself. Any other checkout, such as a mutant worktree, is
 built out of tree into `~/.cache/roboloop/apex_mr_ws/<sha1(path)[:12]>/` with
 `colcon build --base-paths <checkout> --packages-select apex_mr --allow-overriding apex_mr`, which
-takes about 2.5 min. Those directories are not pruned. `build_from_export` is not used.
+takes about 2.5 min. Those directories are not pruned. `build_from_export` is not used. Core's sandbox
+masks `~/.cache/roboloop`, so the app proc declares the out-of-tree workspace in `ProcSpec.ro_paths`. The
+app command also refuses to start (exit 5) unless the checkout's own `apex_mr` is the first one on
+`AMENT_PREFIX_PATH`. Without that guard, an overlay the sandbox could not read would silently fall back
+to the real install: a mutant run would pass while running unpatched code.
 
 ## Ground truth
 

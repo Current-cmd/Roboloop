@@ -130,6 +130,12 @@ def test_prepare_procs_private_dir_and_twin_argv(tmp_path):
         assert "/roboloop/fault" not in spec.record_topics       # nothing announces the fault on the app's domain
         cfg = json.loads((work / "private" / "injector.json").read_text())
         specs[sid] = (procs["fault_injector"].cmd[-1].replace(str(tmp_path / sid), "<t>"), cfg["inert"])
+    # an out-of-tree (mutant) build is exposed to the sandbox, and the app refuses to run another install
+    spec = ad.prepare(sc["cliff"], (tmp_path / "m" / "work"), {"APEX-MR": tmp_path / "wt"}) \
+        if (tmp_path / "m" / "work").mkdir(parents=True) is None else None
+    app = spec.procs[0]
+    assert app.ro_paths == [A._install_for(tmp_path / "wt").parent]
+    assert "is not the one in use" in app.cmd[-1]
     # fault and twin: identical injector argv, the mode is only in the private config
     assert specs["cliff_ctrl_fault"][0] == specs["cliff_ctrl_twin"][0]
     assert specs["cliff_ctrl_fault"][1] is False and specs["cliff_ctrl_twin"][1] is True
