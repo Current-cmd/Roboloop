@@ -25,6 +25,8 @@ def format_report(meta: dict, results: list[CheckResult], outcome: str, errors: 
     ]
     if meta.get("infra_error"):
         lines.append(f"infra error: {meta['infra_error']}"[:200])
+    for w in (meta.get("isolation") or {}).get("warnings", []):
+        lines.append(f"warning: {w}"[:200])
     for e in errors or []:
         lines.append(e[:200])
     for p in meta.get("procs", []):
@@ -49,6 +51,11 @@ def format_report(meta: dict, results: list[CheckResult], outcome: str, errors: 
     if len(detail) > room:
         detail = detail[: max(room - 1, 0)] + ["  ... (truncated, see report.json)"]
     return "\n".join((lines + detail + tail)[:MAX_LINES])
+
+
+def redact_results(results: list[CheckResult]) -> list[CheckResult]:
+    """Held-out reports keep check names and verdicts only (evidence and metrics can carry the params)."""
+    return [CheckResult(r.name, r.passed, r.trusted, r.gating, [], {}, r.status) for r in results]
 
 
 def write(run_dir: Path, meta: dict, results: list[CheckResult], outcome: str, errors: list[str] | None = None) -> str:

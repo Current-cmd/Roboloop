@@ -3,7 +3,8 @@ import re
 from pathlib import Path
 
 CORE = Path(__file__).resolve().parents[1] / "roboloop" / "core"
-FORBIDDEN = re.compile(r"lego|brick|adg|mujoco|franka|panda|apex", re.IGNORECASE)
+FORBIDDEN = re.compile(r"lego|brick|adg|mujoco|franka|panda|apex|cube|gripper|grasp|moveit|gazebo|nav2|turtlebot|urdf",
+                       re.IGNORECASE)  # "goal" and "action" are generic ROS terms
 
 
 def test_no_domain_words_in_core():

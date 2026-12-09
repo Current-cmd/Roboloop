@@ -9,7 +9,8 @@ from roboloop.core.adapter_api import (CheckResult, Evidence, LaunchSpec, Mutant
 
 HERE = Path(__file__).resolve().parent
 REPO = Path(os.environ.get("FAKE_APP_REPO", HERE / "app_src"))
-MODES = ["ok", "hang", "stall", "silent", "abort", "abort_surfaced"]
+MODES = ["ok", "hang", "stall", "silent", "abort", "abort_surfaced", "priv_stop", "probe"]
+HELDOUT = [Scenario(id="secret_hold", split="heldout", seed=4242, params={"mode": "ok", "secret": 98765})]
 
 
 def _head(repo):
@@ -31,6 +32,8 @@ class FakeAdapter:
         if (REPO / ".git").exists() else []
 
     def scenarios(self, split):
+        if split == "heldout":
+            return list(HELDOUT)
         if split != "dev":
             return []
         return [Scenario(id=m, split="dev", seed=0, params={"mode": m}) for m in MODES]
@@ -43,9 +46,14 @@ class FakeAdapter:
         mode = scenario.params["mode"]
         # ok runs 8 s so a mutant that freezes at 1 s is caught live (1 + stall_s 3) with margin on a loaded host
         duration = "3" if mode.startswith("abort") else "8"
+        # A privileged helper (adapter-owned); in priv_stop it SIGSTOPs itself, as an attack on it would.
+        helper = "sleep 3; kill -STOP $$; sleep 100" if mode == "priv_stop" else "sleep 100"
+        procs = [ProcSpec("app", [sys.executable, str(app), "--mode", mode, "--duration", duration]),
+                 ProcSpec("helper", ["sh", "-c", helper], privileged=True)]
+        probe = [sys.executable, str(HERE / "probe.py"), str(work_dir / "probe.log")] if mode == "probe" else None
         return LaunchSpec(
-            procs=[ProcSpec("app", [sys.executable, str(app), "--mode", mode, "--duration", duration])],
-            ready=ReadyProbe(topics=["/counter"], timeout_s=60.0),
+            procs=procs,
+            ready=ReadyProbe(topics=["/counter"], cmd=probe, timeout_s=60.0),
             record_topics=["/counter"],
             timeout_s=6.0 if mode == "hang" else 40.0,
             progress_topic="/counter", progress_field="data", stall_s=3.0,

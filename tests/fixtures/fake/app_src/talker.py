@@ -1,5 +1,6 @@
 """Fake app under test: publishes std_msgs/Int32 on /counter; behaviour picked by --mode."""
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -17,6 +18,10 @@ def main() -> int:
     ap.add_argument("--mode", default="ok")
     ap.add_argument("--duration", type=float, default=4.0)
     args = ap.parse_args()
+    runs = os.environ.get("ROBOLOOP_RUNS", "")
+    ledger = os.path.join(runs, "ledger.jsonl")
+    print(f"SANDBOX ledger_visible={os.path.exists(ledger)} ledger_writable={os.access(ledger, os.W_OK)} "
+          f"pids={sum(1 for e in os.listdir('/proc') if e.isdigit())}", flush=True)
     # Children the runner must clean up: one in our process group, one escaped via setsid.
     subprocess.Popen(["sleep", "1000"])
     subprocess.Popen(["setsid", "sleep", "1001"])
@@ -34,7 +39,7 @@ def main() -> int:
     stall_after = 1.0 if args.mode == "stall" else STALL_AFTER_S
     while True:
         elapsed = time.monotonic() - start
-        if args.mode in ("ok", "abort", "abort_surfaced") and elapsed > args.duration:
+        if args.mode not in ("hang", "stall", "silent") and elapsed > args.duration:
             break
         if not (args.mode == "silent" and elapsed > 1.0):
             if stall_after is None or elapsed < stall_after:

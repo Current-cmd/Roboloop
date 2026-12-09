@@ -35,7 +35,8 @@ roboloop run    --adapter NAME [--scenario ID] [--repo NAME=PATH] [--note TEXT] 
 roboloop verify --adapter NAME [--n 3]           # every dev scenario x n, k-of-n verdict
 roboloop mutate --adapter NAME [--mutant NAME]   # applies each patch in a scratch worktree, runs, expects label
 roboloop rescore RUN_DIR                         # re-run checks on a recorded episode (must be deterministic)
-roboloop ledger [--adapter NAME] [-n 20]
+roboloop verify --adapter NAME --heldout [--n 3] # held-out scenarios: aggregate counts only (no ids/params)
+roboloop ledger [--adapter NAME] [-n 20] [--check]   # --check verifies the row hash chain
 roboloop doctor
 ```
 Exit codes: 0 pass, 1 robot/check failure, 2 infrastructure error.
@@ -50,8 +51,10 @@ evaluator_digest, note, outcome, checks `{name: passed}`.
 
 ## Generic checks (core, configured from LaunchSpec / Adapter)
 
-`liveness` (stall watchdog + ended before timeout), `action_results` (no ABORTED/CANCELED goal
-on listed action status topics unless the app exited non-zero, i.e. surfaced it),
+`liveness` (stall watchdog + ended before timeout), `action_results` (no ABORTED goal, and no CANCELED
+goal unless a later goal on the same action succeeded (preempt-and-replace), on listed action status
+topics, unless the app exited non-zero, i.e. surfaced it), `privileged_procs` (runner-observed: every
+privileged proc alive, no member SIGSTOPped, no established member exited, up to teardown),
 `protected_drift` (Protected files/keys vs baseline commit), `swallowed_errors` (diff vs baseline
 adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
 
@@ -59,6 +62,61 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
 - v1 (orchestrator): initial.
 - v1.1 (core builder, additive): `Mutant.scenario: str | None = None`, the dev scenario a mutant runs on
   (default: first dev scenario; `roboloop mutate --scenario` overrides).
+- v1.2 (core fixer, additive; adapter_api.py itself unchanged, all read with getattr, defaults keep old
+  behaviour):
+  - `Adapter.build_from_export: bool = False`: if True, `build()`/`prepare()` get a clean export of exactly
+    the digested files (`.scratch/exports/<state>/<repo name>/`, cached by content) instead of the checkout.
+  - `Adapter.generated: list[str] = []`: repo-relative globs excluded from the digest/diffs (generated files).
+  - check function attributes `gating = False` / `trusted = False`: used only when the check RAISES, to
+    build its failed result (default gating and trusted).
+  - convention: `<work_dir>/private/` (if `prepare` creates it) is hidden from non-privileged procs.
+
+## Change log for core behaviour (core fixer, after adversarial review)
+- Digest covers every file in each repo: tracked + untracked + git-ignored. Excluded only: `.git`, root
+  `build/ install/ log/`, `__pycache__`, `*.pyc`, `Adapter.generated`. Content, mode and symlink targets
+  are hashed (all code digests changed once). Recorded diffs cover the same file set.
+- Workspace digest also hashes the contents of files named in proc cmds (wrapper scripts, params files,
+  also inside `bash -c` strings and `NAME:=PATH`) outside the repos, adapter dirs and run dir:
+  `episode.json` `proc_files`.
+- Evaluator digest is pinned per process (core files at import, adapter files at load); if the tree on
+  disk changes mid-command, episode.json gets `evaluator_warning` and ledger rows a `warning` field.
+  `rescore` rows carry the rescoring digest plus `original_evaluator_digest`.
+- A raising check is a failed result named after it (evidence `check_error: ...`), not infra_error.
+  infra_error is runner/host only (including an unreadable bag).
+- Build stamps: a successful (or no-op) build writes `.scratch/build_stamps/<key>.json` (key: adapter +
+  repo paths) with the code digest; `--no-build` is infra_error unless the stamp matches. Ledger and
+  episode.json field `built`: true (built now) / false (nothing to build, or failed) / "stamped".
+- Held-out: `run` refuses them (exit 2). `verify --heldout` prints and ledgers aggregates only, no
+  per-episode ledger rows. Held-out run dirs are `<stamp>-<adapter>-heldout-<k>`, mode 0700; episode.json
+  and reports replace scenario id/params/seed with a hash and drop launch cmd lines, evidence and metrics.
+  Checks still get the real scenario in memory; `rescore` re-resolves it by hash.
+- Ledger rows carry `prev` = sha256 of the previous line (chain starts after the existing 180 rows).
+- ReadyProbe.cmd: one probe at a time, backoff 0.2 s doubling to 2 s, env `ROBOLOOP_READY_REMAINING_S`
+  (seconds left before ready timeout) so a probe may block internally; output in `logs/ready_probe.log`.
+- All procs get `ROS_LOG_DIR=<run>/logs/ros`, `ROS_HOME=<run>/ros_home`, `TMPDIR=<run>/tmp` (launch's
+  temp params files honour TMPDIR). Nothing is written to ~/.ros or /tmp by an episode.
+- Isolation (`roboloop/core/isolate.py`, `episode.json` `isolation`, `roboloop doctor`):
+  - every proc runs in a systemd user scope under `roboloop-<token>.slice`; teardown kills the slice via
+    cgroup.kill and checks it is empty (`cgroup_empty`), then the env-token sweep runs as before. Without
+    `systemd-run --user` this falls back to the old method, with a warning in episode.json.
+  - non-privileged procs run in an unprivileged user+PID+mount namespace (`procs[].sandboxed`): they see
+    only their own processes (no other cmdlines, can't signal privileged procs), their escapees die with
+    them, the Roboloop tree is read-only, the runs dir shows only this run's `work/ logs/ros ros_home tmp`,
+    `sealed/`, `<work>/private`, `/sys/fs/cgroup` and `/run/user/<uid>` are hidden, capabilities are
+    dropped. pid 1 of the namespace forwards SIGINT/SIGTERM; exit codes of signalled apps read 128+N.
+    Set `ROBOLOOP_ISOLATION=none` to disable both (debugging).
+  - `procs[]` gains `t_exit`, `sandboxed`, `liveness {alive, members, stopped[], vanished[], cgroup}`.
+
+## Known gaps (MVP)
+- Same uid everywhere. File modes (0700 held-out dirs) don't stop the author agent or any same-uid
+  process outside the sandbox from reading held-out bags/logs, editing the ledger (the hash chain shows
+  mid-file edits but not a rewritten chain or truncated tail), core or adapters. Separate-uid isolation
+  needs root: M3.
+- Non-privileged procs share the network namespace (DDS needs it): they can still publish on any topic
+  and call any service; adapters' truth/graph checks must cover that.
+- `<work_dir>` is visible (read-write) to the app: per-run truth files belong in `<work_dir>/private/`.
+- Without user namespaces (e.g. AppArmor `kernel.apparmor_restrict_unprivileged_userns` enforcing),
+  privileged procs can be signalled; `privileged_procs` then catches SIGSTOP/kill after the fact.
 
 ## Core behaviour adapters can rely on (core builder)
 - Repo names are the directory names of `Adapter.repos`; `--repo NAME=PATH` and the mutation runner pass
@@ -71,7 +129,8 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
 - The runner adds `progress_topic` and `action_status_topics` to `record_topics`, records with
   `--include-hidden-topics`, and starts the recorder before the procs. Episode time 0 = recorder up,
   before any proc starts. All procs share one process group, env adds `ROS_DOMAIN_ID`,
-  `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROBOLOOP_EPISODE` (sweep token).
+  `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROBOLOOP_EPISODE` (sweep token), `ROS_LOG_DIR`, `ROS_HOME`,
+  `TMPDIR` (inside the run dir). Non-privileged procs run sandboxed (see change log below).
 - Live watchdog: if `progress_topic` (or `progress_field` on it) does not change for `stall_s` after
   ready, the episode ends at once with `stalled` (not `timeout`). With `done_when="timeout"`, reaching
   the timeout is a normal end, not a `timeout` outcome.
@@ -87,5 +146,6 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
   are decoded from installed `.msg` files, so source the matching workspace before `rescore`.
 - `episode.json` keys checks may read: `ready, timed_out, stalled, stall, done_reason, timings
   {t_ready, t_app_exit, t_end}, procs[{name, exit_code, exited_self, privileged}], launch (LaunchSpec as
-  dict), domain_id, start_ns, repos, protected, diffs`. A check that raises makes the episode `infra_error`.
+  dict), domain_id, start_ns, repos, protected, diffs`. A check that raises is a failed result named after
+  it (gating unless the function has `gating = False`); it no longer makes the episode `infra_error`.
 

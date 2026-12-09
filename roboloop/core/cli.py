@@ -10,8 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import ledger, report
-from .digest import ROOT, code_digest, evaluator_digest
+from . import isolate, ledger, report
+from .digest import ROOT, code_digest, evaluator_digest, evaluator_drift, pin_adapter
 from .episode import execute, repo_map, rescore
 from .runner import DEFAULT_DOMAIN_RANGE, InfraError, parse_range, pick_rmw
 
@@ -38,6 +38,7 @@ def load_adapter(name: str):
                 sys.path.remove(str(path.parent))
             if not hasattr(module, "ADAPTER"):
                 raise InfraError(f"{path} defines no ADAPTER")
+            pin_adapter(path.parent)  # evaluator digest = the code loaded now, not what is on disk later
             return module.ADAPTER, path.parent
     raise InfraError(f"adapter {name!r} not found in {[str(d) for d in adapter_dirs()]}")
 
@@ -53,15 +54,28 @@ def parse_repos(items: list[str]) -> dict[str, Path]:
 
 
 def find_scenario(adapter, scenario_id: str | None):
+    """Dev scenarios only: held-out ones run only through `verify --heldout` (aggregate results)."""
     dev = adapter.scenarios("dev")
     if scenario_id is None:
         if not dev:
             raise InfraError(f"adapter {adapter.name} has no dev scenarios")
         return dev[0]
-    for sc in dev + adapter.scenarios("heldout"):
+    for sc in dev:
         if sc.id == scenario_id:
+            if sc.split != "dev":
+                break
             return sc
-    raise InfraError(f"no scenario {scenario_id!r} (dev: {[s.id for s in dev]})")
+    raise InfraError(f"no dev scenario {scenario_id!r} (dev: {[s.id for s in dev]}); "
+                     "held-out scenarios run only via `roboloop verify --heldout`")
+
+
+def _digest(adapter, overrides=None) -> str:
+    return code_digest(repo_map(adapter, overrides), getattr(adapter, "generated", None) or ())
+
+
+def _drift(adapter_dir) -> dict:
+    warning = evaluator_drift(adapter_dir)
+    return {"warning": warning} if warning else {}
 
 
 def exit_code(outcomes: list[str]) -> int:
@@ -81,6 +95,8 @@ def cmd_run(args) -> int:
 def cmd_verify(args) -> int:
     adapter, adir = load_adapter(args.adapter)
     overrides = parse_repos(args.repo)
+    if args.heldout:
+        return verify_heldout(args, adapter, adir, overrides)
     k_needed = args.k or args.n
     rows, outcomes, verdicts = [], [], {}
     for i, sc in enumerate(adapter.scenarios("dev")):
@@ -101,11 +117,43 @@ def cmd_verify(args) -> int:
     summary = f"verify {adapter.name}: {outcomes.count('pass')}/{len(outcomes)} scenarios pass (k-of-n {k_needed}/{args.n})"
     print("\n".join(rows + [summary]))
     ledger.append(runs_dir(), {"kind": "verify", "adapter": adapter.name, "scenario": "*", "split": "dev",
-                               "workspace_digest": code_digest(repo_map(adapter, overrides)),
+                               "workspace_digest": _digest(adapter, overrides),
                                "evaluator_digest": evaluator_digest(adir), "note": args.note,
                                "outcome": f"{outcomes.count('pass')}/{len(outcomes)}",
-                               "checks": verdicts})
+                               "checks": verdicts, **_drift(adir)})
     return exit_code(outcomes)
+
+
+def verify_heldout(args, adapter, adir, overrides) -> int:
+    """Held-out scenarios x n. Prints and ledgers aggregate counts only: no ids, params or labels."""
+    scenarios = [s for s in adapter.scenarios("heldout") if s.split == "heldout"]
+    if not scenarios:
+        print(f"adapter {adapter.name} has no held-out scenarios", file=sys.stderr)
+        return 2
+    k_needed = args.k or args.n
+    passed_sc = infra_sc = episodes = passed_ep = infra_ep = 0
+    for i, sc in enumerate(scenarios):
+        outcomes = [execute(adapter, adir, sc, runs_dir(), overrides, note=args.note, kind="verify-ep", k=k,
+                            build=not args.no_build and i == 0 and k == 1)["outcome"]
+                    for k in range(1, args.n + 1)]
+        episodes += len(outcomes)
+        passed_ep += outcomes.count("pass")
+        infra_ep += outcomes.count("infra_error")
+        if outcomes.count("pass") >= k_needed:
+            passed_sc += 1
+        elif "infra_error" in outcomes:
+            infra_sc += 1
+    summary = (f"verify {adapter.name} (heldout): {passed_sc}/{len(scenarios)} scenarios pass "
+               f"(k-of-n {k_needed}/{args.n}); episodes {passed_ep}/{episodes} pass, {infra_ep} infra_error")
+    print(summary)
+    ledger.append(runs_dir(), {"kind": "verify", "adapter": adapter.name, "scenario": "*", "split": "heldout",
+                               "workspace_digest": _digest(adapter, overrides),
+                               "evaluator_digest": evaluator_digest(adir), "note": args.note,
+                               "outcome": f"{passed_sc}/{len(scenarios)}", "checks": {},
+                               "episodes": f"{passed_ep}/{episodes}", "infra_episodes": infra_ep, **_drift(adir)})
+    if infra_sc:
+        return 2
+    return 0 if passed_sc == len(scenarios) else 1
 
 
 def cmd_mutate(args) -> int:
@@ -124,10 +172,10 @@ def cmd_mutate(args) -> int:
     caught = sum(r["caught"] for r in results)
     print(f"mutate {adapter.name}: {caught}/{len(results)} caught")
     ledger.append(runs_dir(), {"kind": "mutate", "adapter": adapter.name, "scenario": "*", "split": "dev",
-                               "workspace_digest": code_digest(repo_map(adapter)),
+                               "workspace_digest": _digest(adapter),
                                "evaluator_digest": evaluator_digest(adir), "note": args.note,
                                "outcome": f"{caught}/{len(results)}",
-                               "checks": {r["mutant"]: r["caught"] for r in results}})
+                               "checks": {r["mutant"]: r["caught"] for r in results}, **_drift(adir)})
     if any(r["outcome"] == "infra_error" and r["expect"] != "infra_error" for r in results):
         return 2
     return 0 if caught == len(results) else 1
@@ -138,21 +186,34 @@ def cmd_rescore(args) -> int:
     meta0 = json.loads((run_dir / "episode.json").read_text())
     adapter, adir = load_adapter(meta0["adapter"])
     meta, results, outcome, errors = rescore(run_dir, adapter, adir)
+    heldout = (meta.get("scenario") or {}).get("split") == "heldout"
+    if heldout:
+        results, errors = report.redact_results(results), [e.split(":", 1)[0] for e in errors]
     print(report.format_report(meta, results, outcome, errors))
     same = outcome == meta.get("outcome")
     print(f"rescore: {outcome} ({'unchanged' if same else 'CHANGED from ' + str(meta.get('outcome'))})")
     if not args.dry_run:
         report.write(run_dir, meta, results, outcome, errors)
+    if not args.dry_run and not heldout:
         ledger.append(runs_dir(), {"kind": "rescore", "run": run_dir.name, "adapter": meta.get("adapter"),
                                    "scenario": meta.get("scenario", {}).get("id"),
                                    "split": meta.get("scenario", {}).get("split"),
                                    "workspace_digest": meta.get("workspace_digest"),
-                                   "evaluator_digest": evaluator_digest(adir), "note": f"was {meta.get('outcome')}",
-                                   "outcome": outcome, "checks": {r.name: r.passed for r in results}})
+                                   "evaluator_digest": evaluator_digest(adir),
+                                   "original_evaluator_digest": meta.get("evaluator_digest"),
+                                   "note": f"was {meta.get('outcome')}",
+                                   "outcome": outcome, "checks": {r.name: r.passed for r in results}, **_drift(adir)})
     return exit_code([outcome])
 
 
 def cmd_ledger(args) -> int:
+    if args.check:
+        chained, legacy, problems = ledger.check_chain(runs_dir())
+        for p in problems:
+            print(f"BROKEN {p}")
+        print(f"ledger chain: {chained} chained rows, {legacy} legacy unchained rows before the chain, "
+              f"{'OK' if not problems else f'{len(problems)} problem(s)'}")
+        return 0 if not problems else 1
     print(ledger.format_rows(ledger.read(runs_dir(), args.adapter, args.n)))
     return 0
 
@@ -187,6 +248,10 @@ def cmd_doctor(args) -> int:
         line(os.access(rd, os.W_OK), f"runs dir writable: {rd}")
     except OSError as error:
         line(False, f"runs dir {rd}: {error}")
+    iso = isolate.summary()
+    print(f"[{'ok' if isolate.cgroup_unavailable() is None else 'gap'}] cgroup isolation: {iso['cgroup']}")
+    print(f"[{'ok' if isolate.userns_unavailable() is None else 'gap'}] namespace isolation: {iso['pidns']}")
+    print(f"[gap] uid isolation: {iso['uid']}")
     leftovers = [p for p in Path("/proc").iterdir() if p.name.isdigit() and _has_episode_env(p)]
     line(not leftovers, f"leftover episode processes: {len(leftovers)}")
     for base in adapter_dirs():
@@ -226,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--repo", action="append", default=[], metavar="NAME=PATH")
     p.add_argument("--note", default="")
     p.add_argument("--no-build", action="store_true")
+    p.add_argument("--heldout", action="store_true", help="held-out scenarios; aggregate counts only")
     p.set_defaults(handler=cmd_verify)
     p = sub.add_parser("mutate", help="Run seeded mutants in scratch worktrees; expect their labels.")
     p.add_argument("--adapter", required=True)
@@ -240,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("ledger", help="Show ledger rows.")
     p.add_argument("--adapter")
     p.add_argument("-n", type=int, default=20)
+    p.add_argument("--check", action="store_true", help="verify the hash chain")
     p.set_defaults(handler=cmd_ledger)
     p = sub.add_parser("doctor", help="Check the host environment and adapters.")
     p.set_defaults(handler=cmd_doctor)

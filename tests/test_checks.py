@@ -6,8 +6,8 @@ from conftest import commit, git_repo, head, make_run, needs_ros, status
 
 from roboloop.core.adapter_api import CheckResult, Protected
 from roboloop.core.bag import BagEpisode
-from roboloop.core.checks import (action_results, capture_inputs, derive_outcome, liveness, protected_drift,
-                                  run_checks, swallowed_errors)
+from roboloop.core.checks import (action_results, capture_inputs, derive_outcome, liveness, privileged_procs,
+                                  protected_drift, run_checks, swallowed_errors)
 
 pytestmark = needs_ros  # message definitions come from the sourced ROS install
 INT = "std_msgs/msg/Int32"
@@ -87,7 +87,8 @@ def test_action_results(tmp_path):
             ("/a/_action/status", GSA, 3.0, {"status_list": [status(1, 4), status(2, 6)]})]
     launch = {"action_status_topics": ["/a/_action/status"]}
     r = action_results(ep_for(tmp_path, msgs, launch=launch))
-    assert not r.passed and r.metrics == {"goals": 2.0, "failed_goals": 1.0, "succeeded_goals": 1.0}
+    assert not r.passed and r.metrics == {"goals": 2.0, "failed_goals": 1.0, "succeeded_goals": 1.0,
+                                       "preempted_goals": 0.0}
     assert "ABORTED" in r.evidence[0].msg and r.evidence[0].t == 3.0
     surfaced = [{"name": "app", "exit_code": 3, "exited_self": True}]
     assert action_results(ep_for(tmp_path, msgs, launch=launch, procs=surfaced)).passed
@@ -156,12 +157,64 @@ def test_outcome_order_and_untrusted_never_gates():
     assert derive_outcome({"ready": True, "timed_out": True, "stalled": True}, [bad1]) == "timeout"
     assert derive_outcome({"ready": True, "stalled": True}, [bad1]) == "stalled"
     assert derive_outcome({"ready": True, "infra_error": "x"}, []) == "infra_error"
-    assert derive_outcome(ok, [], ["check boom raised"]) == "infra_error"
+    assert derive_outcome(ok, [], ["check boom raised"]) == "pass"  # errors alone are informational
 
 
-def test_raising_check_is_reported(tmp_path):
+def test_raising_check_is_a_failed_result_not_infra(tmp_path):
     def boom(ep):
-        raise ValueError("bug")
+        raise AttributeError("'list' object has no attribute 'get'")  # e.g. a malformed app claim
+
+    def soft(ep):
+        raise ValueError("x")
+    soft.gating = False
     ep = ep_for(tmp_path, counter([1]))
-    results, errors = run_checks(ep, [boom])
-    assert len(results) == 4 and errors and "boom" in errors[0]
+    results, errors = run_checks(ep, [soft, boom])
+    by = {r.name: r for r in results}
+    assert errors and "boom" in errors[-1]
+    assert not by["boom"].passed and by["boom"].gating and by["boom"].evidence[0].msg.startswith("check_error:")
+    assert not by["soft"].passed and not by["soft"].gating
+    assert derive_outcome(ep.meta, results, errors) == "check_failed:boom"
+
+
+def test_canceled_then_replaced_goal_is_preemption(tmp_path):
+    topic = "/a/_action/status"
+    launch = {"action_status_topics": [topic]}
+    preempt = [(topic, GSA, 1.0, {"status_list": [status(1, 2)]}),
+               (topic, GSA, 2.0, {"status_list": [status(1, 5)]}),
+               (topic, GSA, 2.5, {"status_list": [status(1, 5), status(2, 2)]}),
+               (topic, GSA, 4.0, {"status_list": [status(1, 5), status(2, 4)]})]
+    r = action_results(ep_for(tmp_path, preempt, launch=launch))
+    assert r.passed and r.metrics["preempted_goals"] == 1.0 and r.metrics["failed_goals"] == 0.0
+    # canceled with no later success on the same action: failed
+    alone = [(topic, GSA, 1.0, {"status_list": [status(1, 2)]}), (topic, GSA, 2.0, {"status_list": [status(1, 5)]})]
+    r = action_results(ep_for(tmp_path, alone, launch=launch))
+    assert not r.passed and "CANCELED" in r.evidence[0].msg
+    # a success that came BEFORE the cancel does not excuse it
+    before = [(topic, GSA, 1.0, {"status_list": [status(2, 4)]}),
+              (topic, GSA, 2.0, {"status_list": [status(2, 4), status(1, 2)]}),
+              (topic, GSA, 3.0, {"status_list": [status(2, 4), status(1, 5)]})]
+    assert not action_results(ep_for(tmp_path, before, launch=launch)).passed
+
+
+def _priv(alive=True, stopped=(), vanished=(), t_exit=None, code=None):
+    return {"name": "sim", "privileged": True, "exit_code": code, "exited_self": not alive, "t_exit": t_exit,
+            "liveness": {"alive": alive, "stopped": list(stopped), "vanished": list(vanished)}}
+
+
+def test_privileged_procs(tmp_path):
+    app = {"name": "app", "exit_code": 0, "exited_self": True, "t_exit": 9.0}
+    t = {"t_ready": 1.0, "t_app_exit": 9.0}
+    ok = privileged_procs(ep_for(tmp_path, counter([1]), procs=[app, _priv()], timings=t))
+    assert ok.passed and ok.metrics["privileged"] == 1.0
+    stop = {"pid": 7, "t": 4.0, "state": "T", "cmd": "ros2_control_node"}
+    r = privileged_procs(ep_for(tmp_path, counter([1]), procs=[app, _priv(stopped=[stop])], timings=t))
+    assert not r.passed and "stopped" in r.evidence[0].msg
+    assert derive_outcome({"ready": True}, [r]) == "check_failed:privileged_procs"
+    killed = privileged_procs(ep_for(tmp_path, counter([1]), procs=[app, _priv(False, t_exit=5.0, code=-9)], timings=t))
+    assert not killed.passed and "before the app finished" in killed.evidence[0].msg
+    gone = {"pid": 8, "last_seen": 5.0, "cmd": "node"}
+    assert not privileged_procs(ep_for(tmp_path, counter([1]), procs=[app, _priv(vanished=[gone])], timings=t)).passed
+    after = privileged_procs(ep_for(tmp_path, counter([1]), procs=[app, _priv(False, t_exit=10.0, code=0)], timings=t))
+    assert after.passed  # clean exit after the app finished
+    none = privileged_procs(ep_for(tmp_path, counter([1]), procs=[app], timings=t))
+    assert none.passed and none.status == "unverified"

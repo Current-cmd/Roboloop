@@ -2,9 +2,11 @@
 
 Process model: a holder process leads one process group that every ProcSpec and the live monitor
 join, so one killpg reaches the whole graph even after procs[0] exits. The bag recorder has its own
-group so it can be stopped cleanly (SIGINT) before the graph is killed. Every process started for an
-episode carries ROBOLOOP_EPISODE=<token> in its environment; the final sweep kills anything that still
-carries the token (daemonised or setsid'd escapees). Lifecycle shape follows rah's run_episode
+group so it can be stopped cleanly (SIGINT) before the graph is killed. When available (isolate.py),
+every process also runs in a systemd user scope under the episode's slice, which teardown kills as a
+whole and checks empty, and non-privileged procs run in a user+PID+mount namespace. Every process
+carries ROBOLOOP_EPISODE=<token> in its environment; the final sweep kills anything that still carries
+the token (fallback for hosts without cgroup isolation). Lifecycle shape follows rah's run_episode
 (Apache-2.0, see LICENSES.md), re-written for out-of-process ROS graphs.
 """
 from __future__ import annotations
@@ -21,6 +23,7 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
+from . import isolate
 from .adapter_api import LaunchSpec
 
 DEFAULT_DOMAIN_RANGE = "100-139"
@@ -68,12 +71,15 @@ def pick_rmw() -> str | None:
     return None
 
 
-def episode_env(domain: int, token: str) -> dict[str, str]:
+def episode_env(domain: int, token: str, run_dir: Path | None = None) -> dict[str, str]:
     if not os.environ.get("ROS_DISTRO"):
         raise InfraError("ROS environment not sourced (source /opt/ros/<distro>/setup.bash)")
     env = dict(os.environ)
     env.update(ROS_DOMAIN_ID=str(domain), ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST",
                ROBOLOOP_EPISODE=token, PYTHONUNBUFFERED="1")
+    if run_dir is not None:  # keep ROS logs, ROS home and launch's temp params files inside the run dir
+        env.update(ROS_LOG_DIR=str(run_dir / "logs" / "ros"), ROS_HOME=str(run_dir / "ros_home"),
+                   TMPDIR=str(run_dir / "tmp"))
     env.pop("ROS_LOCALHOST_ONLY", None)
     env.pop("ROS_STATIC_PEERS", None)
     rmw = pick_rmw()
@@ -167,30 +173,51 @@ def recorder_subscribed(rec_log: Path, topics: list[str]) -> bool:
 
 def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: str | None = None) -> dict:
     """Run one episode and return the runner part of episode.json. Raises InfraError on host failure."""
+    from .digest import ROOT
     logs = run_dir / "logs"
-    logs.mkdir(parents=True, exist_ok=True)
+    for sub in ("logs/ros", "ros_home", "tmp", "work"):
+        (run_dir / sub).mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex[:16]
     record_topics = list(dict.fromkeys(
         list(spec.record_topics) + ([spec.progress_topic] if spec.progress_topic else []) + list(spec.action_status_topics)))
     meta: dict = {"token": token, "launch": asdict(spec), "ready": False, "timed_out": False, "stalled": False,
-                  "done_reason": None, "timings": {}, "procs": [], "swept": []}
+                  "done_reason": None, "timings": {}, "procs": [], "swept": [], "isolation": isolate.summary()}
     meta["launch"]["procs"] = [{**p, "cwd": str(p["cwd"]) if p["cwd"] else None} for p in meta["launch"]["procs"]]
     meta["launch"]["record_topics"] = record_topics
+    use_scope = isolate.cgroup_unavailable() is None
+    use_ns = isolate.userns_unavailable() is None
     opened: list = []
     children: list[subprocess.Popen] = []
-    holder = recorder = monitor = None
+    holder = recorder = monitor = probe = None
     procs: list[subprocess.Popen] = []
+    members: list[isolate.Members] = []
+    exit_t: dict[int, float] = {}
+    start = time.monotonic()
+    rel = lambda: round(time.monotonic() - start, 3)  # noqa: E731
 
-    def log_file(name: str):
-        handle = open(logs / f"{name}.log", "wb")
+    def log_file(name: str, mode: str = "wb"):
+        handle = open(logs / f"{name}.log", mode)
         opened.append(handle)
         return handle
 
+    def wrap(cmd: list[str], index: int, name: str, sandbox: bool = False) -> list[str]:
+        prefix = isolate.scope_prefix(token, index, name) if use_scope else []
+        if sandbox and use_ns:
+            prefix += isolate.sandbox_prefix(run_dir, runs_dir, ROOT)
+        return prefix + list(cmd)
+
+    def kill_probe() -> None:
+        if probe is not None and probe.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                probe.kill()
+            probe.wait()
+
     with lease_domain(runs_dir, domain_range) as domain:
-        env = episode_env(domain, token)
+        env = episode_env(domain, token, run_dir)
         meta.update(domain_id=domain, rmw=env.get("RMW_IMPLEMENTATION", "default"))
         try:
-            holder = subprocess.Popen(["sleep", "infinity"], process_group=0, env=env, stdin=subprocess.DEVNULL)
+            holder = subprocess.Popen(wrap(["sleep", "infinity"], 0, "holder"), process_group=0, env=env,
+                                      stdin=subprocess.DEVNULL)
             children.append(holder)
             pgid = holder.pid
             meta["pgid"] = pgid
@@ -199,31 +226,32 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
             rec_cmd = ["ros2", "bag", "record", "-s", "mcap", "-o", str(run_dir / "bag"), "--include-hidden-topics",
                        "--disable-keyboard-controls", "--topics", *record_topics]
             rec_log = logs / "recorder.log"
-            recorder = subprocess.Popen(rec_cmd, process_group=0, env=env, stdin=subprocess.DEVNULL,
-                                        stdout=log_file("recorder"), stderr=subprocess.STDOUT)
+            recorder = subprocess.Popen(wrap(rec_cmd, 1, "recorder"), process_group=0, env=env,
+                                        stdin=subprocess.DEVNULL, stdout=log_file("recorder"), stderr=subprocess.STDOUT)
             children.append(recorder)
             if not _wait_for_text(rec_log, "Recording", 30.0, recorder):
                 raise InfraError(f"bag recorder did not start (see {rec_log})")
             start = time.monotonic()
             meta["start_ns"] = time.time_ns()
-            rel = lambda: round(time.monotonic() - start, 3)  # noqa: E731
 
-            for p in spec.procs:
+            for i, p in enumerate(spec.procs):
                 try:
-                    proc = subprocess.Popen(p.cmd, cwd=p.cwd, env={**env, **p.env}, process_group=pgid,
-                                            stdin=subprocess.DEVNULL, stdout=log_file(p.name), stderr=subprocess.STDOUT)
+                    proc = subprocess.Popen(wrap(p.cmd, 10 + i, p.name, sandbox=not p.privileged), cwd=p.cwd,
+                                            env={**env, **p.env}, process_group=pgid, stdin=subprocess.DEVNULL,
+                                            stdout=log_file(p.name), stderr=subprocess.STDOUT)
                 except OSError as error:
                     raise InfraError(f"cannot start {p.name}: {error}") from error
                 procs.append(proc)
                 children.append(proc)
+                members.append(isolate.Members(proc.pid, token))
             mon_cmd = [sys.executable, "-m", "roboloop.core.monitor", "--stall", str(spec.stall_s),
                        "--ready", *spec.ready.topics]
             if spec.progress_topic:
                 mon_cmd += ["--progress", spec.progress_topic]
             if spec.progress_field:
                 mon_cmd += ["--field", spec.progress_field]
-            monitor = subprocess.Popen(mon_cmd, env=env, process_group=pgid, stdin=subprocess.DEVNULL,
-                                       stdout=subprocess.PIPE, stderr=log_file("monitor"))
+            monitor = subprocess.Popen(wrap(mon_cmd, 2, "monitor"), env=env, process_group=pgid,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log_file("monitor"))
             children.append(monitor)
             os.set_blocking(monitor.stdout.fileno(), False)
 
@@ -234,9 +262,18 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
             topics_ready = False
             ready_deadline = time.monotonic() + spec.ready.timeout_s
             run_deadline = None
+            probe_next, probe_backoff, last_sample = 0.0, 0.2, 0.0
             buffer = ""
             while True:
                 time.sleep(0.05)
+                now = time.monotonic()
+                for i, proc in enumerate(procs):
+                    if i not in exit_t and proc.poll() is not None:
+                        exit_t[i] = rel()
+                if now - last_sample >= 1.0:
+                    last_sample = now
+                    for m in members:
+                        m.sample(rel())
                 try:
                     buffer += os.read(monitor.stdout.fileno(), 65536).decode(errors="replace")
                 except BlockingIOError:
@@ -254,15 +291,34 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
                     if app is not None and app.poll() is not None:
                         meta["done_reason"] = "app_exit_before_ready"
                         break
-                    if topics_ready and recorder_subscribed(rec_log, must_record) and (
-                            spec.ready.cmd is None or subprocess.run(
-                            spec.ready.cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            timeout=30).returncode == 0):
+                    probe_ok = False
+                    if topics_ready and recorder_subscribed(rec_log, must_record):
+                        if spec.ready.cmd is None:
+                            probe_ok = True
+                        else:
+                            # One probe at a time, with backoff; it gets the time left and may block internally.
+                            if probe is not None and probe.poll() is not None:
+                                probe_ok = probe.returncode == 0
+                                probe = None
+                                if not probe_ok:
+                                    probe_next = now + probe_backoff
+                                    probe_backoff = min(probe_backoff * 2, 2.0)
+                            if not probe_ok and probe is None and now >= probe_next:
+                                remaining = max(ready_deadline - now, 0.0)
+                                probe = subprocess.Popen(
+                                    spec.ready.cmd, env={**env, "ROBOLOOP_READY_REMAINING_S": f"{remaining:.1f}"},
+                                    process_group=pgid, stdin=subprocess.DEVNULL,
+                                    stdout=log_file("ready_probe", "ab"), stderr=subprocess.STDOUT)
+                                children.append(probe)
+                    if probe_ok:
                         meta["ready"] = True
                         meta["timings"]["t_ready"] = rel()
                         run_deadline = time.monotonic() + spec.timeout_s
+                        for m in members:
+                            m.sample(rel(), ready=True)
                     elif time.monotonic() > ready_deadline:
                         meta["done_reason"] = "ready_timeout"
+                        kill_probe()
                         break
                     continue
                 stall = next((e for e in events if e.get("event") == "stall"), None)
@@ -273,7 +329,7 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
                     break
                 if spec.done_when == "app_exit" and app is not None and app.poll() is not None:
                     meta["done_reason"] = "app_exit"
-                    meta["timings"]["t_app_exit"] = rel()
+                    meta["timings"]["t_app_exit"] = exit_t.get(0, rel())
                     time.sleep(spec.settle_s)
                     break
                 if time.monotonic() > run_deadline:
@@ -282,22 +338,41 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
                     break
             meta["timings"]["t_end"] = rel()
         finally:
+            kill_probe()
             pre_codes = [proc.poll() for proc in procs]
+            # 0. liveness of every proc and its members just before teardown (stopped / dead / vanished)
+            t_td = rel()
+            for i, proc in enumerate(procs):
+                if i not in exit_t and pre_codes[i] is not None:
+                    exit_t[i] = t_td
+            reports = []
+            for i, proc in enumerate(procs):
+                try:
+                    reports.append(members[i].report(t_td, pre_codes[i] is None))
+                except Exception as error:  # noqa: BLE001 - recorded, judged by the privileged_procs check
+                    reports.append({"alive": pre_codes[i] is None, "error": f"{type(error).__name__}: {error}"})
             # 1. stop the recorder cleanly so the MCAP gets its summary
             if recorder is not None:
                 meta["recorder_stop"] = stop_group(recorder.pid, [recorder], grace=(15.0, 5.0))
                 meta["recorder_exit"] = recorder.returncode
-            # 2. take down the graph, 3. sweep escapees
+            # 2. take down the graph, 3. kill what is left in the episode's cgroup, 4. sweep token carriers
             if holder is not None:
                 meta["group_stop"] = stop_group(holder.pid, children)
-            for p, proc, pre in zip(spec.procs, procs, pre_codes):
+            for i, (p, proc, pre) in enumerate(zip(spec.procs, procs, pre_codes)):
                 meta["procs"].append({"name": p.name, "privileged": p.privileged, "exit_code": proc.poll(),
-                                      "exited_self": pre is not None})
+                                      "exited_self": pre is not None, "t_exit": exit_t.get(i),
+                                      "sandboxed": use_ns and not p.privileged, "liveness": reports[i]})
             for handle in opened:
                 handle.close()
             if monitor is not None and monitor.stdout:
                 monitor.stdout.close()
-            meta["swept"] = sweep(token)
+            if use_scope:
+                killed, still = isolate.kill_slice(token)
+                meta["swept"] += killed
+                meta["cgroup_empty"] = not still
+                if still:
+                    raise InfraError(f"processes survived the episode cgroup kill: {still}")
+            meta["swept"] += sweep(token)
     bags = sorted((run_dir / "bag").glob("*.mcap"))
     if not bags:
         raise InfraError(f"no MCAP written (see {logs / 'recorder.log'})")

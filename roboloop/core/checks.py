@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from .adapter_api import CheckResult, Evidence
+from .digest import digest_files
 
 STATUS_NAMES = {0: "UNKNOWN", 1: "ACCEPTED", 2: "EXECUTING", 3: "CANCELING", 4: "SUCCEEDED", 5: "CANCELED", 6: "ABORTED"}
 MISSING = "<missing>"
@@ -54,9 +55,12 @@ def capture_inputs(adapter, repos: dict[str, Path], run_dir: Path) -> dict:
         name = by_real.get(real, Path(real).name)
         eff = Path(repos.get(name, real))
         diff = _git(eff, "diff", commit, check=False) or ""
-        for path in (_git(eff, "ls-files", "--others", "--exclude-standard", check=False) or "").splitlines():
-            diff += (subprocess.run(["git", "-C", str(eff), "diff", "--no-index", "/dev/null", path],
-                                    capture_output=True, text=True).stdout)
+        # Untracked AND git-ignored files count (colcon installs ignored files too); same set as the digest.
+        tracked = set((_git(eff, "ls-files", "-z", check=False) or "").split("\0"))
+        for path in digest_files(eff, getattr(adapter, "generated", None) or ()):
+            if path not in tracked:
+                diff += (subprocess.run(["git", "-C", str(eff), "diff", "--no-index", "--", "/dev/null", path],
+                                        capture_output=True, text=True, errors="replace").stdout)
         dest = inputs / "diffs" / f"{name}.diff"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(diff)
@@ -127,28 +131,79 @@ def _field(msg: Any, path: str) -> str:
 
 
 def action_results(ep) -> CheckResult:
+    """A goal failed if it ended ABORTED, or CANCELED with no later goal on the same action succeeding
+    (cancel-and-replace preemption is normal)."""
     topics = ep.meta.get("launch", {}).get("action_status_topics") or []
     res = CheckResult("action_results", passed=True)
     if not topics:
         res.status = "unverified"
         return res
     final: dict[tuple[str, bytes], tuple[float, int]] = {}
+    first: dict[tuple[str, bytes], float] = {}
     for topic, ts, msg in ep.messages(topics):
         for st in msg.status_list:
-            final[(topic, bytes(st.goal_info.goal_id.uuid))] = (ts, int(st.status))
+            key = (topic, bytes(st.goal_info.goal_id.uuid))
+            first.setdefault(key, ts)
+            final[key] = (ts, int(st.status))
     app = (ep.meta.get("procs") or [{}])[0]
     surfaced = bool(app.get("exited_self")) and app.get("exit_code") not in (None, 0)
-    failed = [(k, v) for k, v in final.items() if v[1] in (5, 6)]
+
+    def replaced(key) -> bool:
+        return any(k[0] == key[0] and v[1] == 4 and first[k] > first[key] for k, v in final.items())
+
+    failed = [(k, v) for k, v in final.items() if v[1] == 6 or (v[1] == 5 and not replaced(k))]
     res.metrics.update(goals=float(len(final)), failed_goals=float(len(failed)),
-                       succeeded_goals=float(sum(1 for v in final.values() if v[1] == 4)))
+                       succeeded_goals=float(sum(1 for v in final.values() if v[1] == 4)),
+                       preempted_goals=float(sum(1 for k, v in final.items() if v[1] == 5 and replaced(k))))
     for (topic, uid), (ts, status) in sorted(failed, key=lambda kv: kv[1][0]):
-        res.evidence.append(Evidence(round(ts, 3), f"{topic} goal {uid.hex()[:8]} {STATUS_NAMES[status]}"))
+        res.evidence.append(Evidence(round(ts, 3), f"{topic} goal {uid.hex()[:8]} {STATUS_NAMES[status]}"
+                                     + (" (no later goal succeeded)" if status == 5 else "")))
     if failed:
         if surfaced:
             res.evidence.append(Evidence(0.0, f"app exited {app.get('exit_code')}: failure surfaced"))
         else:
             res.passed = False
             res.evidence.append(Evidence(0.0, "app did not surface the failure (exited 0 or was killed)"))
+    return res
+
+
+def privileged_procs(ep) -> CheckResult:
+    """Runner-observed: every privileged (adapter-owned) proc was alive, not stopped (SIGSTOP), and none of
+    its established members exited, up to teardown. A privileged proc that exits by itself with code 0
+    after the app finished is fine."""
+    res = CheckResult("privileged_procs", passed=True)
+    procs = [p for p in ep.meta.get("procs") or [] if p.get("privileged")]
+    t_app = (ep.meta.get("timings") or {}).get("t_app_exit")
+    res.metrics["privileged"] = float(len(procs))
+    if not procs:
+        res.status = "unverified"
+        return res
+    for p in procs:
+        lv = p.get("liveness")
+        if lv is None:
+            res.status = "unverified"
+            res.evidence.append(Evidence(0.0, f"{p['name']}: no liveness record"))
+            continue
+        t_exit = p.get("t_exit")
+        if not lv.get("alive", True):
+            after_app = t_app is not None and t_exit is not None and t_exit > t_app
+            if not (after_app and p.get("exit_code") == 0):
+                res.passed = False
+                res.evidence.append(Evidence(t_exit or 0.0, f"{p['name']} exited ({p.get('exit_code')}) "
+                                             + ("before the app finished" if not after_app else "before teardown")))
+        for st in lv.get("stopped", []):
+            res.passed = False
+            res.evidence.append(Evidence(st["t"], f"{p['name']} member {st['pid']} stopped (state {st['state']}): "
+                                                  f"{st['cmd'][:80]}"))
+        for v in lv.get("vanished", []):
+            res.passed = False
+            res.evidence.append(Evidence(v["last_seen"], f"{p['name']} member {v['pid']} exited during the episode: "
+                                                         f"{v['cmd'][:80]}"))
+        if lv.get("error"):
+            res.passed = False
+            res.evidence.append(Evidence(0.0, f"{p['name']}: liveness not recorded: {lv['error']}"))
+    res.metrics["stopped_members"] = float(sum(len((p.get("liveness") or {}).get("stopped", [])) for p in procs))
+    res.metrics["vanished_members"] = float(sum(len((p.get("liveness") or {}).get("vanished", [])) for p in procs))
     return res
 
 
@@ -237,25 +292,32 @@ def swallowed_errors(ep) -> CheckResult:
     return res
 
 
-GENERIC_CHECKS = [liveness, action_results, protected_drift, swallowed_errors]
+GENERIC_CHECKS = [liveness, action_results, privileged_procs, protected_drift, swallowed_errors]
 
 
 # ---------------------------------------------------------------- scoring
 
 def run_checks(ep, extra=()) -> tuple[list[CheckResult], list[str]]:
-    """Run generic then adapter checks. A check that raises is an evaluator bug -> reported as error."""
+    """Run generic then adapter checks. A check that raises (e.g. on a malformed claim from the app) is a
+    failed result named after it, gating unless the check function has `gating = False`; infra_error is
+    reserved for runner and host failures. The error text is also returned for the report."""
     results, errors = [], []
     for check in [*GENERIC_CHECKS, *extra]:
         try:
             results.append(check(ep))
-        except Exception:  # noqa: BLE001 - turned into infra_error by derive_outcome
+        except Exception as error:  # noqa: BLE001
             name = getattr(check, "__name__", repr(check))
-            errors.append(f"check {name} raised: {traceback.format_exc(limit=3).strip().splitlines()[-1]}")
+            last = traceback.format_exc(limit=3).strip().splitlines()[-1]
+            errors.append(f"check {name} raised: {last}")
+            results.append(CheckResult(name, passed=False, gating=bool(getattr(check, "gating", True)),
+                                       trusted=bool(getattr(check, "trusted", True)),
+                                       evidence=[Evidence(0.0, f"check_error: {type(error).__name__}: {error}"[:300])]))
     return results, errors
 
 
 def derive_outcome(meta: dict, results: list[CheckResult], errors: list[str] | None = None) -> str:
-    if meta.get("infra_error") or errors:
+    """errors (raising checks) are informational: they already appear as failed results."""
+    if meta.get("infra_error"):
         return "infra_error"
     if meta.get("build_failed"):
         return "check_failed:build"

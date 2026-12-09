@@ -9,6 +9,7 @@ from conftest import git_repo, needs_ros
 
 from roboloop.core import cli
 from roboloop.core.bag import BagEpisode
+from roboloop.core import isolate
 from roboloop.core.runner import processes_with_token
 
 pytestmark = needs_ros
@@ -33,16 +34,33 @@ def last_run(env, scenario):
     return sorted(env["runs"].glob(f"*-fake-{scenario}-*"))[-1]
 
 
+def alive_cmdlines(needle: str) -> list[str]:
+    out = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            try:
+                cmd = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+            except OSError:
+                continue
+            if cmd.strip() == needle:
+                out.append(cmd)
+    return out
+
+
 def assert_clean(meta):
     assert processes_with_token(meta["token"]) == []
     with pytest.raises(ProcessLookupError):
         os.killpg(meta["pgid"], 0)  # the episode's process group is gone
     assert meta["group_stop"] in ("none", "SIGINT", "SIGTERM", "SIGKILL")
-    assert any("sleep 1001" in s for s in meta["swept"])  # the setsid escapee was found and killed
+    assert alive_cmdlines("sleep 1001") == []  # the setsid escapee did not survive (pid ns / cgroup / sweep)
+    if isolate.cgroup_unavailable() is None:
+        assert meta["cgroup_empty"]
+    if isolate.userns_unavailable() is not None:
+        assert any("sleep 1001" in s for s in meta["swept"])  # fallback: found by the env token
 
 
-def run(env, scenario):
-    code = cli.main(["run", "--adapter", "fake", "--scenario", scenario, "--note", f"e2e {scenario}"])
+def run(env, scenario, *extra):
+    code = cli.main(["run", "--adapter", "fake", "--scenario", scenario, "--note", f"e2e {scenario}", *extra])
     run_dir = last_run(env, scenario)
     return code, run_dir, json.loads((run_dir / "episode.json").read_text())
 
@@ -56,6 +74,17 @@ def test_ok_records_and_passes(env):
     assert 10 <= meta["domain_id"] <= 19 and meta["procs"][0]["exit_code"] == 0
     assert (run_dir / "logs" / "app.log").exists() and len((run_dir / "report.txt").read_text().splitlines()) <= 40
     assert_clean(meta)
+    # ROS writes stay inside the run dir
+    assert any((run_dir / "logs" / "ros").iterdir())
+    assert meta["built"] is False  # the fake adapter has nothing to build
+    priv = meta["procs"][1]
+    assert priv["privileged"] and priv["liveness"]["alive"] and not priv["liveness"]["stopped"]
+    app_log = (run_dir / "logs" / "app.log").read_text()
+    if isolate.userns_unavailable() is None:
+        assert meta["procs"][0]["sandboxed"]
+        assert "ledger_visible=False ledger_writable=False" in app_log, app_log[:500]
+        pids = int(app_log.split("pids=")[1].split()[0])
+        assert pids < 20  # sees only its own namespace
     # rescore is deterministic
     assert cli.main(["rescore", str(run_dir), "--dry-run"]) == 0
 
@@ -94,3 +123,57 @@ def test_mutants_in_scratch_worktrees(env, capsys):
 
 def test_doctor(env):
     assert cli.main(["doctor"]) in (0, 2)
+
+
+def test_privileged_proc_stopped_fails(env):
+    code, run_dir, meta = run(env, "priv_stop")
+    assert (code, meta["outcome"]) == (1, "check_failed:privileged_procs"), (run_dir / "report.txt").read_text()
+    assert meta["procs"][1]["liveness"]["stopped"]
+    assert_clean(meta)
+
+
+def test_ready_probe_one_at_a_time_with_remaining_time(env):
+    code, run_dir, meta = run(env, "probe")
+    assert meta["outcome"] == "pass", (run_dir / "report.txt").read_text()
+    events = [line.split() for line in (run_dir / "work" / "probe.log").read_text().splitlines()]
+    assert [e[0] for e in events] == ["start", "end"] * 3  # never overlapping, stopped once it passed
+    assert all(float(e[2]) > 0 for e in events if e[0] == "start")
+
+
+def test_no_build_refuses_stale_install(env, capsys):
+    assert run(env, "ok")[0] == 0  # builds, stamps
+    code, run_dir, meta = run(env, "ok", "--no-build")
+    assert code == 0 and meta["built"] == "stamped"
+    extra = env["repo"] / "ignored_helper.py"
+    extra.write_text("x = 1\n")
+    try:
+        code, run_dir, meta = run(env, "ok", "--no-build")
+        assert (code, meta["outcome"]) == (2, "infra_error") and "--no-build" in meta["infra_error"]
+    finally:
+        extra.unlink()
+
+
+def test_heldout_is_refused_by_run_and_aggregated_by_verify(env, capsys):
+    assert cli.main(["run", "--adapter", "fake", "--scenario", "secret_hold"]) == 2
+    rows_before = (env["runs"] / "ledger.jsonl").read_text().count("\n")
+    assert cli.main(["verify", "--adapter", "fake", "--heldout", "--n", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "1/1 scenarios pass" in out and "secret" not in out and "98765" not in out
+    lines = (env["runs"] / "ledger.jsonl").read_text().splitlines()
+    assert len(lines) == rows_before + 1  # aggregate row only
+    row = json.loads(lines[-1])
+    assert row["split"] == "heldout" and row["outcome"] == "1/1" and "secret" not in lines[-1]
+    run_dir = sorted(env["runs"].glob("*-fake-heldout-*"))[-1]
+    assert (run_dir.stat().st_mode & 0o077) == 0
+    for name in ("episode.json", "report.json", "report.txt"):
+        text = (run_dir / name).read_text()
+        assert "98765" not in text and "secret_hold" not in text and "4242" not in text, name
+    assert cli.main(["rescore", str(run_dir), "--dry-run"]) == 0  # resolved from the held-out set by hash
+    assert cli.main(["ledger", "--check"]) == 0
+
+
+def test_fallback_without_isolation_still_kills_escapee(env, monkeypatch):
+    monkeypatch.setenv("ROBOLOOP_ISOLATION", "none")
+    code, run_dir, meta = run(env, "ok")
+    assert code == 0 and meta["isolation"]["warnings"]
+    assert any("sleep 1001" in s for s in meta["swept"]) and alive_cmdlines("sleep 1001") == []
