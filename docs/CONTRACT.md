@@ -70,8 +70,13 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
   - check function attributes `gating = False` / `trusted = False`: used only when the check RAISES, to
     build its failed result (default gating and trusted).
   - convention: `<work_dir>/private/` (if `prepare` creates it) is hidden from non-privileged procs.
+- v1.3 (core fixer, additive, read with getattr): `ProcSpec.ro_paths` / `LaunchSpec.ro_paths: list[Path]`:
+  extra host paths a sandboxed proc may read although they lie under a masked dir (see isolation below).
+  Usually not needed: repos, exports and paths named in the proc's cmd/env are exposed automatically.
 
 ## Change log for core behaviour (core fixer, after adversarial review)
+- export_repo caches by content AND repo name (`exports/<state>-<name>/<name>`); digest_files raises on a
+  missing path (was: an empty digest and a 0-package build).
 - Digest covers every file in each repo: tracked + untracked + git-ignored. Excluded only: `.git`, root
   `build/ install/ log/`, `__pycache__`, `*.pyc`, `Adapter.generated`. Content, mode and symlink targets
   are hashed (all code digests changed once). Recorded diffs cover the same file set.
@@ -93,17 +98,21 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
 - Ledger rows carry `prev` = sha256 of the previous line (chain starts after the existing 180 rows).
 - ReadyProbe.cmd: one probe at a time, backoff 0.2 s doubling to 2 s, env `ROBOLOOP_READY_REMAINING_S`
   (seconds left before ready timeout) so a probe may block internally; output in `logs/ready_probe.log`.
-- All procs get `ROS_LOG_DIR=<run>/logs/ros`, `ROS_HOME=<run>/ros_home`, `TMPDIR=<run>/tmp` (launch's
-  temp params files honour TMPDIR). Nothing is written to ~/.ros or /tmp by an episode.
+- All procs get `ROS_LOG_DIR`, `ROS_HOME`, `TMPDIR` in the opaque area (moved afterwards to
+  `<run>/logs/ros`, `<run>/ros_home`, `<run>/tmp`; launch's temp params files honour TMPDIR). Nothing is
+  written to ~/.ros or /tmp by an episode. Sandboxed procs' logs are written in the area too (their fd
+  paths must not name the run) and moved to `<run>/logs/` after teardown.
 - Isolation (`roboloop/core/isolate.py`, `episode.json` `isolation`, `roboloop doctor`):
   - every proc runs in a systemd user scope under `roboloop-<token>.slice`; teardown kills the slice via
     cgroup.kill and checks it is empty (`cgroup_empty`), then the env-token sweep runs as before. Without
     `systemd-run --user` this falls back to the old method, with a warning in episode.json.
   - non-privileged procs run in an unprivileged user+PID+mount namespace (`procs[].sandboxed`): they see
     only their own processes (no other cmdlines, can't signal privileged procs), their escapees die with
-    them, the Roboloop tree is read-only, the runs dir shows only this run's `work/ logs/ros ros_home tmp`,
-    `sealed/`, `<work>/private`, `/sys/fs/cgroup` and `/run/user/<uid>` are hidden, capabilities are
-    dropped. pid 1 of the namespace forwards SIGINT/SIGTERM; exit codes of signalled apps read 128+N.
+    them, the Roboloop tree is read-only; host `/tmp` (private tmpfs), the runs dir, `Roboloop/.scratch`,
+    `sealed/`, `~/.cache/roboloop`, `~/.ros`, `/sys/fs/cgroup` and `/run/user/<uid>` are empty tmpfs;
+    bound back: the area's `work tmp ros_home ros_log` (rw, `<work>/private` hidden) and, read-only, the
+    repos/exports of this run, `ro_paths`, and every existing path under a mask that the proc's cmd or env
+    names (a ROS `setup.*`/`local_setup.*` script exposes its install dir). Capabilities are dropped. pid 1 of the namespace forwards SIGINT/SIGTERM; exit codes of signalled apps read 128+N.
     Set `ROBOLOOP_ISOLATION=none` to disable both (debugging).
   - `procs[]` gains `t_exit`, `sandboxed`, `liveness {alive, members, stopped[], vanished[], cgroup}`.
 
@@ -115,6 +124,7 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
 - Non-privileged procs share the network namespace (DDS needs it): they can still publish on any topic
   and call any service; adapters' truth/graph checks must cover that.
 - `<work_dir>` is visible (read-write) to the app: per-run truth files belong in `<work_dir>/private/`.
+- Paths of exposed repos/installs are visible as strings (e.g. a mutant worktree named after the mutant).
 - Without user namespaces (e.g. AppArmor `kernel.apparmor_restrict_unprivileged_userns` enforcing),
   privileged procs can be signalled; `privileged_procs` then catches SIGSTOP/kill after the fact.
 
@@ -124,8 +134,10 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
   from module constants, or mutants will run the real checkout.
 - `build(repos)` argv runs with cwd = run dir, log in `logs/build.log`; non-zero exit = outcome
   `check_failed:build` (exit 1). `run`/`verify` build by default (`--no-build` skips); `mutate` always builds.
-- `prepare(...)` gets an empty `work_dir` (`<run>/work`). The work dir and repo paths are normalised out of
-  the workspace digest, so put per-run files there.
+- `prepare(...)` gets an empty `work_dir` in the episode's opaque area `runs/.areas/<random>/work` (not
+  under the run dir, so no path the app sees names the run or scenario); `<run>/work` is a symlink to it
+  during the episode and the real dir afterwards (checks read `ep.run_dir / "work"` as before). The work
+  dir and repo paths are normalised out of the workspace digest, so put per-run files there.
 - The runner adds `progress_topic` and `action_status_topics` to `record_topics`, records with
   `--include-hidden-topics`, and starts the recorder before the procs. Episode time 0 = recorder up,
   before any proc starts. All procs share one process group, env adds `ROS_DOMAIN_ID`,

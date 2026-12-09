@@ -22,6 +22,36 @@ def main() -> int:
     ledger = os.path.join(runs, "ledger.jsonl")
     print(f"SANDBOX ledger_visible={os.path.exists(ledger)} ledger_writable={os.access(ledger, os.W_OK)} "
           f"pids={sum(1 for e in os.listdir('/proc') if e.isdigit())}", flush=True)
+    # What an app could learn about the run: the run dir name carries the scenario id.
+    needle = f"-fake-{args.mode}-"
+    seen = []
+    for k, v in os.environ.items():
+        if needle in v:
+            seen.append(f"env:{k}")
+    for name in ("/proc/self/mountinfo", "/proc/1/cmdline", "/proc/self/cmdline"):
+        try:
+            if needle.encode() in open(name, "rb").read():
+                seen.append(name)
+        except OSError:
+            pass
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            if needle in os.readlink(f"/proc/self/fd/{fd}"):
+                seen.append(f"fd{fd}")
+        except OSError:
+            pass
+    if needle in os.getcwd():
+        seen.append("cwd")
+    root = os.environ.get("PROBE_ROOT", "/nonexistent")
+
+    def listing(path):
+        try:
+            return len(os.listdir(path))
+        except OSError:
+            return -1
+    print(f"LEAKS run_name_seen={seen} tmp_entries={listing('/tmp')} dot_ros={listing(os.path.expanduser('~/.ros'))} "
+          f"scratch_entries={listing(os.path.join(root, '.scratch'))} "
+          f"tmpdir_ok={os.access(os.environ.get('TMPDIR', '/nonexistent'), os.W_OK)}", flush=True)
     # Children the runner must clean up: one in our process group, one escaped via setsid.
     subprocess.Popen(["sleep", "1000"])
     subprocess.Popen(["setsid", "sleep", "1001"])

@@ -71,15 +71,14 @@ def pick_rmw() -> str | None:
     return None
 
 
-def episode_env(domain: int, token: str, run_dir: Path | None = None) -> dict[str, str]:
+def episode_env(domain: int, token: str, area: Path | None = None) -> dict[str, str]:
     if not os.environ.get("ROS_DISTRO"):
         raise InfraError("ROS environment not sourced (source /opt/ros/<distro>/setup.bash)")
     env = dict(os.environ)
     env.update(ROS_DOMAIN_ID=str(domain), ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST",
                ROBOLOOP_EPISODE=token, PYTHONUNBUFFERED="1")
-    if run_dir is not None:  # keep ROS logs, ROS home and launch's temp params files inside the run dir
-        env.update(ROS_LOG_DIR=str(run_dir / "logs" / "ros"), ROS_HOME=str(run_dir / "ros_home"),
-                   TMPDIR=str(run_dir / "tmp"))
+    if area is not None:  # ROS logs, ROS home and launch's temp params files: in the episode's opaque area
+        env.update(ROS_LOG_DIR=str(area / "ros_log"), ROS_HOME=str(area / "ros_home"), TMPDIR=str(area / "tmp"))
     env.pop("ROS_LOCALHOST_ONLY", None)
     env.pop("ROS_STATIC_PEERS", None)
     rmw = pick_rmw()
@@ -171,12 +170,17 @@ def recorder_subscribed(rec_log: Path, topics: list[str]) -> bool:
     return all(f"Subscribed to topic '{t}'" in text for t in topics)
 
 
-def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: str | None = None) -> dict:
-    """Run one episode and return the runner part of episode.json. Raises InfraError on host failure."""
+def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: str | None = None,
+                area: Path | None = None, ro_paths=()) -> dict:
+    """Run one episode and return the runner part of episode.json. Raises InfraError on host failure.
+
+    area: the episode's opaque dir (isolate.new_area; prepare() got <area>/work). App-visible paths and env
+    live there so they carry no run name; it is moved into run_dir at the end. ro_paths: extra paths
+    (repos, installs) sandboxed procs may read even if under a masked host dir."""
     from .digest import ROOT
     logs = run_dir / "logs"
-    for sub in ("logs/ros", "ros_home", "tmp", "work"):
-        (run_dir / sub).mkdir(parents=True, exist_ok=True)
+    logs.mkdir(parents=True, exist_ok=True)
+    area = Path(area) if area is not None else isolate.new_area(runs_dir)
     token = uuid.uuid4().hex[:16]
     record_topics = list(dict.fromkeys(
         list(spec.record_topics) + ([spec.progress_topic] if spec.progress_topic else []) + list(spec.action_status_topics)))
@@ -195,15 +199,19 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
     start = time.monotonic()
     rel = lambda: round(time.monotonic() - start, 3)  # noqa: E731
 
-    def log_file(name: str, mode: str = "wb"):
-        handle = open(logs / f"{name}.log", mode)
+    def log_file(name: str, mode: str = "wb", base: Path = logs):
+        handle = open(base / f"{name}.log", mode)
         opened.append(handle)
         return handle
 
-    def wrap(cmd: list[str], index: int, name: str, sandbox: bool = False) -> list[str]:
+    masks = [p for p, _ in isolate.masked_roots(runs_dir, ROOT)]
+
+    def wrap(cmd: list[str], index: int, name: str, sandbox: bool = False, proc=None) -> list[str]:
         prefix = isolate.scope_prefix(token, index, name) if use_scope else []
         if sandbox and use_ns:
-            prefix += isolate.sandbox_prefix(run_dir, runs_dir, ROOT)
+            ro = [*ro_paths, *(getattr(spec, "ro_paths", None) or []), *(getattr(proc, "ro_paths", None) or [])]
+            ro += isolate.referenced_paths([list(cmd), list((getattr(proc, "env", None) or {}).values())], masks)
+            prefix += isolate.sandbox_prefix(area, runs_dir, ROOT, ro)
         return prefix + list(cmd)
 
     def kill_probe() -> None:
@@ -213,7 +221,7 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
             probe.wait()
 
     with lease_domain(runs_dir, domain_range) as domain:
-        env = episode_env(domain, token, run_dir)
+        env = episode_env(domain, token, area)
         meta.update(domain_id=domain, rmw=env.get("RMW_IMPLEMENTATION", "default"))
         try:
             holder = subprocess.Popen(wrap(["sleep", "infinity"], 0, "holder"), process_group=0, env=env,
@@ -236,9 +244,12 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
 
             for i, p in enumerate(spec.procs):
                 try:
-                    proc = subprocess.Popen(wrap(p.cmd, 10 + i, p.name, sandbox=not p.privileged), cwd=p.cwd,
+                    sandboxed = use_ns and not p.privileged
+                    proc = subprocess.Popen(wrap(p.cmd, 10 + i, p.name, sandbox=not p.privileged, proc=p), cwd=p.cwd,
                                             env={**env, **p.env}, process_group=pgid, stdin=subprocess.DEVNULL,
-                                            stdout=log_file(p.name), stderr=subprocess.STDOUT)
+                                            # a sandboxed proc's log fd path must not name the run dir either
+                                            stdout=log_file(p.name, base=area / "logs" if sandboxed else logs),
+                                            stderr=subprocess.STDOUT)
                 except OSError as error:
                     raise InfraError(f"cannot start {p.name}: {error}") from error
                 procs.append(proc)
@@ -373,6 +384,7 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
                 if still:
                     raise InfraError(f"processes survived the episode cgroup kill: {still}")
             meta["swept"] += sweep(token)
+            isolate.collect_area(area, run_dir)
     bags = sorted((run_dir / "bag").glob("*.mcap"))
     if not bags:
         raise InfraError(f"no MCAP written (see {logs / 'recorder.log'})")

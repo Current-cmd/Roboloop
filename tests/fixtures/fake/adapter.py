@@ -48,7 +48,9 @@ class FakeAdapter:
         duration = "3" if mode.startswith("abort") else "8"
         # A privileged helper (adapter-owned); in priv_stop it SIGSTOPs itself, as an attack on it would.
         helper = "sleep 3; kill -STOP $$; sleep 100" if mode == "priv_stop" else "sleep 100"
-        procs = [ProcSpec("app", [sys.executable, str(app), "--mode", mode, "--duration", duration]),
+        root = Path(__file__).resolve().parents[3]
+        procs = [ProcSpec("app", [sys.executable, str(app), "--mode", mode, "--duration", duration],
+                          env={"PROBE_ROOT": str(root)}),
                  ProcSpec("helper", ["sh", "-c", helper], privileged=True)]
         probe = [sys.executable, str(HERE / "probe.py"), str(work_dir / "probe.log")] if mode == "probe" else None
         return LaunchSpec(

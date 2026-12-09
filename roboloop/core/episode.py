@@ -9,7 +9,7 @@ import traceback
 from dataclasses import asdict
 from pathlib import Path
 
-from . import digest, ledger, report
+from . import digest, isolate, ledger, report
 from .bag import BagEpisode
 from .checks import capture_inputs, derive_outcome, run_checks
 from .digest import ROOT
@@ -93,6 +93,7 @@ def execute(adapter, adapter_dir: Path | None, scenario, runs_dir: Path, overrid
     generated = tuple(getattr(adapter, "generated", None) or ())
     disk = (lambda m: redact(m, scenario)) if heldout else (lambda m: m)
     results, errors = [], []
+    area = None
     try:
         repos = repo_map(adapter, overrides)
         meta["repos"] = {n: str(p) for n, p in repos.items()}
@@ -119,10 +120,13 @@ def execute(adapter, adapter_dir: Path | None, scenario, runs_dir: Path, overrid
                                  f"{meta['code_digest']}; run without --no-build")
             meta["built"] = "stamped"
         if not meta.get("build_failed"):
-            work_dir = run_dir / "work"
-            work_dir.mkdir()
+            # prepare() gets the work dir inside the episode's opaque area: every path the app can see is
+            # free of the run name / scenario id. <run>/work points there until it is moved in afterwards.
+            area = isolate.new_area(runs_dir)
+            work_dir = area / "work"
+            (run_dir / "work").symlink_to(work_dir)
             spec = adapter.prepare(scenario, work_dir, built_from)
-            subs = {str(work_dir): "<work>", str(run_dir): "<run>",
+            subs = {str(work_dir): "<work>", str(area): "<area>", str(run_dir): "<run>",
                     **{str(p): f"<repo:{n}>" for n, p in repos.items()},
                     **{str(p): f"<repo:{n}>" for n, p in built_from.items()}}
             procs = [{"name": p.name, "cmd": list(p.cmd), "env": dict(p.env)} for p in spec.procs]
@@ -131,13 +135,16 @@ def execute(adapter, adapter_dir: Path | None, scenario, runs_dir: Path, overrid
             meta["workspace_digest"] = digest.workspace_digest(built_from, procs, subs, meta["proc_files"], generated)
             meta.update(capture_inputs(adapter, repos, run_dir))
             write_meta(run_dir, disk(meta))
-            meta.update(run_episode(spec, run_dir, runs_dir, domain_range))
+            meta.update(run_episode(spec, run_dir, runs_dir, domain_range, area=area,
+                                    ro_paths=[*repos.values(), *built_from.values()]))
         else:
             meta["workspace_digest"] = meta["code_digest"]
     except Exception as error:  # noqa: BLE001 - any Roboloop/host/adapter failure is infra_error
         meta["infra_error"] = f"{type(error).__name__}: {error}"
         (run_dir / "logs").mkdir(exist_ok=True)
         (run_dir / "logs" / "roboloop.log").write_text(traceback.format_exc())
+    if area is not None:
+        isolate.collect_area(area, run_dir)
     write_meta(run_dir, disk(meta))
     if not meta.get("infra_error") and not meta.get("build_failed"):
         try:

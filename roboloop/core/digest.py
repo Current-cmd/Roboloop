@@ -44,6 +44,8 @@ def digest_files(repo: Path, generated=()) -> list[str]:
     """Every file in the repo (tracked + untracked + git-ignored; a non-git dir is walked), minus the
     explicit excludes and the adapter's `generated` globs. Sorted repo-relative paths."""
     repo, generated = Path(repo), tuple(generated or ())
+    if not repo.is_dir():
+        raise FileNotFoundError(f"repo path {repo} does not exist")
     if (repo / ".git").exists():
         listed = [r for r in _git(repo, "ls-files", "-co", "-z").decode(errors="surrogateescape").split("\0") if r]
     else:
@@ -81,13 +83,13 @@ def code_digest(repos: dict[str, Path], generated=()) -> str:
 
 
 def export_repo(repo: Path, generated=(), dest_root: Path | None = None, keep: int = 12) -> Path:
-    """Copy exactly the digested files of repo to <scratch>/exports/<state>/<repo name>/ (cached by content)
+    """Copy exactly the digested files of repo to <scratch>/exports/<state>-<name>/<name>/ (cached by content)
     and return that path, so an adapter that builds from it builds exactly what was digested."""
     repo = Path(repo).resolve()
     dest_root = dest_root or scratch_dir() / "exports"
     files = digest_files(repo, generated)
     state = repo_state(repo, generated)
-    final = dest_root / state[:20] / repo.name
+    final = dest_root / f"{state[:20]}-{repo.name}" / repo.name   # keyed by content AND name
     if (final.parent / ".complete").is_file():
         return final
     dest_root.mkdir(parents=True, exist_ok=True)

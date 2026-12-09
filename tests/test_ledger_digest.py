@@ -129,3 +129,17 @@ def test_evaluator_digest_pinned_per_process(tmp_path):
     (adir / "adapter.py").write_text("ADAPTER = 2  # edited mid-command\n")
     assert digest.evaluator_digest(adir) == pinned  # records what was loaded, not what is on disk now
     assert digest.evaluator_digest_on_disk(adir) != pinned and "changed on disk" in digest.evaluator_drift(adir)
+
+
+def test_export_same_content_different_names(tmp_path, monkeypatch):
+    """Regression: two worktrees with identical content but different dir names (consecutive mutate runs)
+    must each get an existing export, never a path that was cached under the other name."""
+    monkeypatch.setenv("ROBOLOOP_SCRATCH", str(tmp_path / "scratch"))
+    a = git_repo(tmp_path / "wt-1", {"pkg/package.xml": "<p/>\n"})
+    b = git_repo(tmp_path / "wt-2", {"pkg/package.xml": "<p/>\n"})
+    ea, eb = digest.export_repo(a), digest.export_repo(b)
+    assert ea.is_dir() and eb.is_dir() and (eb / "pkg" / "package.xml").is_file()
+    assert digest.code_digest({"r": ea}) == digest.code_digest({"r": eb}) == digest.code_digest({"r": a})
+    import pytest
+    with pytest.raises(FileNotFoundError):
+        digest.digest_files(tmp_path / "missing")

@@ -85,6 +85,12 @@ def test_ok_records_and_passes(env):
         assert "ledger_visible=False ledger_writable=False" in app_log, app_log[:500]
         pids = int(app_log.split("pids=")[1].split()[0])
         assert pids < 20  # sees only its own namespace
+        leaks = app_log.split("LEAKS ")[1].splitlines()[0]
+        assert "run_name_seen=[]" in leaks, leaks  # no env value, path, fd or mount names the run/scenario
+        assert "dot_ros=-1" in leaks and "scratch_entries=0" in leaks and "tmpdir_ok=True" in leaks, leaks
+        assert int(leaks.split("tmp_entries=")[1].split()[0]) <= 1, leaks  # private /tmp
+    assert (run_dir / "work").is_dir() and not (run_dir / "work").is_symlink()
+    assert not any((env["runs"] / ".areas").iterdir())  # the opaque area was moved into the run dir
     # rescore is deterministic
     assert cli.main(["rescore", str(run_dir), "--dry-run"]) == 0
 

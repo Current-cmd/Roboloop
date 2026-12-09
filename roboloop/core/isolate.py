@@ -6,9 +6,10 @@
    falls back to the process group + environment-token sweep.
 2. PID + mount namespace (unprivileged user namespace) for non-privileged procs (the app under test):
    it sees only its own processes (cannot read other procs' cmdlines or signal privileged procs), its
-   escapees die with it, the Roboloop tree is read-only, the runs dir shows only this run's work/, ROS
-   log, ROS home and tmp dirs, and sealed/, <work>/private, /sys/fs/cgroup and the user's runtime dir
-   (systemd/D-Bus sockets) are hidden. Capabilities are dropped before the app is exec'd.
+   escapees die with it, the Roboloop tree is read-only, host /tmp, the runs dir, .scratch, sealed/,
+   ~/.cache/roboloop, ~/.ros, /sys/fs/cgroup and the user's runtime dir (systemd/D-Bus sockets) are
+   replaced by empty tmpfs, with only this episode's opaque area (work, tmp, ROS home, ROS log) and the
+   read-only paths it needs (repos, installs) bound back. Capabilities are dropped before exec.
 3. Separate-uid isolation needs root: not done (M3). Same-uid processes outside the sandbox (e.g. the
    author agent) can still read and write everything.
 """
@@ -23,13 +24,89 @@ import shutil
 import signal
 import subprocess
 import time
+import uuid
 from pathlib import Path
 
 CGROUP_FS = Path("/sys/fs/cgroup")
 NS_FLAGS = ["--user", "--map-root-user", "--pid", "--fork", "--kill-child", "--mount-proc"]
 SETPRIV = ["setpriv", "--bounding-set=-all", "--inh-caps=-all", "--no-new-privs", "--"]
-# Sub-paths of the run dir an isolated proc can see (and write). Everything else under the runs dir is hidden.
-EXPOSED = ("work", "logs/ros", "ros_home", "tmp")
+# The app-visible part of an episode lives in an opaque area, runs/.areas/<random id>/, so no path or env
+# value the app can see carries the run name, scenario id or seed. It is moved into the run dir after
+# teardown (collect_area): work -> <run>/work, tmp, ros_home, ros_log -> <run>/logs/ros, logs/* -> <run>/logs.
+AREA_DIRS = ("work", "tmp", "ros_home", "ros_log", "logs")
+EXPOSED = ("work", "tmp", "ros_home", "ros_log")   # bound read-write into the sandbox
+
+
+def new_area(runs_dir: Path) -> Path:
+    area = Path(runs_dir) / ".areas" / uuid.uuid4().hex[:16]
+    area.mkdir(parents=True, mode=0o700)
+    for sub in AREA_DIRS:
+        (area / sub).mkdir(parents=True, exist_ok=True)
+    return area
+
+
+def collect_area(area: Path, run_dir: Path) -> None:
+    """Move the area's contents into the run dir (same filesystem) and remove it. Idempotent."""
+    if not area.is_dir():
+        return
+    moves = [("work", run_dir / "work"), ("tmp", run_dir / "tmp"), ("ros_home", run_dir / "ros_home"),
+             ("ros_log", run_dir / "logs" / "ros")]
+    for name, dest in moves:
+        src = area / name
+        if not src.exists():
+            continue
+        if dest.is_symlink():
+            dest.unlink()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.is_dir() and not any(dest.iterdir()):
+            dest.rmdir()
+        if dest.exists():
+            shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
+            shutil.rmtree(src, ignore_errors=True)
+        else:
+            os.replace(src, dest)
+    for log in sorted((area / "logs").glob("*")) if (area / "logs").is_dir() else []:
+        (run_dir / "logs").mkdir(parents=True, exist_ok=True)
+        os.replace(log, run_dir / "logs" / log.name)
+    shutil.rmtree(area, ignore_errors=True)
+
+
+def masked_roots(runs_dir: Path, root: Path) -> list[tuple[Path, str]]:
+    """Host paths replaced by an empty tmpfs inside the sandbox (mode), parents before children."""
+    home = Path.home()
+    roots = [(Path("/tmp"), "1777"), (runs_dir, "755"), (root / ".scratch", "755"), (root / "sealed", "000"),
+             (home / ".cache" / "roboloop", "755"), (home / ".ros", "000"), (CGROUP_FS, "000"),
+             (Path(f"/run/user/{os.getuid()}"), "000")]
+    return sorted(((p.resolve(), m) for p, m in roots), key=lambda pm: len(pm[0].parts))
+
+
+def referenced_paths(cmds: list[list[str]], masks: list[Path]) -> list[Path]:
+    """Existing absolute paths named by a proc (args, `bash -c` strings, NAME:=PATH, env values) that a
+    mask would hide: they are exposed read-only. A ROS setup script exposes its install dir."""
+    found = []
+    for cmd in cmds:
+        tokens = []
+        for arg in cmd:
+            try:
+                tokens += shlex.split(arg) if (" " in arg or ";" in arg) else [arg]
+            except ValueError:
+                tokens.append(arg)
+        for tok in tokens:
+            cand = tok.rsplit("=", 1)[-1] if "=" in tok else tok
+            if not cand.startswith("/") or "*" in cand:
+                continue
+            path = Path(cand)
+            try:
+                if not path.exists():
+                    continue
+                if path.is_file() and (path.name.startswith(("setup.", "local_setup."))):
+                    path = path.parent
+                real = path.resolve()
+            except OSError:
+                continue
+            if any(real != m and real.is_relative_to(m) for m in masks):
+                found.append(real)
+    return found
 
 
 def _mode() -> str:
@@ -102,29 +179,48 @@ def scope_prefix(token: str, index: int, name: str) -> list[str]:
             f"--unit={unit}", "--"]
 
 
-def sandbox_prefix(run_dir: Path, runs_dir: Path, root: Path) -> list[str]:
-    """unshare + mount-setup wrapper; the proc's argv follows. pid 1 forwards SIGINT/SIGTERM to the proc."""
+def sandbox_prefix(area: Path, runs_dir: Path, root: Path, ro_paths=()) -> list[str]:
+    """unshare + mount-setup wrapper; the proc's argv follows. pid 1 forwards SIGINT/SIGTERM to the proc.
+
+    Inside: the Roboloop tree is read-only; /tmp, the runs dir, Roboloop/.scratch, sealed/,
+    ~/.cache/roboloop, ~/.ros, /sys/fs/cgroup and /run/user/<uid> are replaced by empty tmpfs; then the
+    area's work/tmp/ros_home/ros_log are bound back read-write and ro_paths read-only (only those inside a
+    mask; everything else is visible anyway); <area>/work/private is hidden. Nothing in this script names
+    the run dir (it is pid 1's argv, readable inside)."""
     q = shlex.quote
-    run_dir, runs_dir, root = run_dir.resolve(), runs_dir.resolve(), root.resolve()
+    area, runs_dir, root = Path(area).resolve(), Path(runs_dir).resolve(), Path(root).resolve()
+    masks = [(p, m) for p, m in masked_roots(runs_dir, root) if p.is_dir()]
+    mask_paths = [p for p, _ in masks]
+    binds: list[tuple[Path, bool]] = [(area / sub, True) for sub in EXPOSED]
+    ro = sorted({Path(p).resolve() for p in ro_paths if Path(p).exists()}, key=lambda p: len(p.parts))
+    for path in ro:
+        hidden = any(path != m and path.is_relative_to(m) for m in mask_paths)
+        covered = any(path.is_relative_to(b) for b, _ in binds)
+        if hidden and not covered:
+            binds.append((path, False))
     lines = ["set -e"]
-    under_runs = run_dir.is_relative_to(runs_dir)
-    if under_runs:
-        lines.append(f"exec 3<{q(str(run_dir))}")   # keeps the real run dir reachable once runs/ is hidden
-    lines += [f"mount -c --rbind {q(str(root))} {q(str(root))}",
-              f"mount -c -o remount,ro,bind {q(str(root))}"]
-    for hidden in [root / "sealed"]:
-        lines.append(f"[ ! -d {q(str(hidden))} ] || mount -t tmpfs -o mode=000,size=4k roboloop {q(str(hidden))}")
-    if under_runs:
-        lines.append(f"mount -t tmpfs -o mode=755,size=1m roboloop {q(str(runs_dir))}")
-        for sub in EXPOSED:
-            target = q(str(run_dir / sub))
-            lines += [f"mkdir -p {target}", f"mount -c --bind /proc/self/fd/3/{sub} {target}"]
-        private = q(str(run_dir / "work" / "private"))
-        lines += [f"[ ! -d {private} ] || mount -t tmpfs -o mode=000,size=4k roboloop {private}",
-                  "exec 3<&-", f"mount -c -o remount,ro,bind {q(str(runs_dir))}"]
-    lines += [f"mount -t tmpfs -o mode=000,size=4k roboloop {CGROUP_FS}",
-              f"[ ! -d /run/user/{os.getuid()} ] || mount -t tmpfs -o mode=000,size=4k roboloop /run/user/{os.getuid()}",
-              'cd "$(pwd -P)" 2>/dev/null || cd /',
+    for n, (src, _) in enumerate(binds, start=3):
+        lines.append(f"exec {n}<{q(str(src))}")
+    lines += [f"mount -c --rbind {q(str(root))} {q(str(root))}", f"mount -c -o remount,ro,bind {q(str(root))}"]
+    for path, mode in masks:
+        lines.append(f"[ ! -d {q(str(path))} ] || mount -t tmpfs -o mode={mode},size=8m roboloop {q(str(path))}")
+    for n, (src, rw) in enumerate(binds, start=3):
+        t = q(str(src))
+        if src.is_dir():
+            lines.append(f"mkdir -p {t}")
+        else:
+            lines += [f"mkdir -p {q(str(src.parent))}", f": > {t}"]
+        lines.append(f"mount -c --bind /proc/self/fd/{n} {t}")
+        if not rw:
+            lines.append(f"mount -c -o remount,ro,bind {t}")
+    private = q(str(area / "work" / "private"))
+    lines.append(f"[ ! -d {private} ] || mount -t tmpfs -o mode=000,size=4k roboloop {private}")
+    for n in range(3, 3 + len(binds)):
+        lines.append(f"exec {n}<&-")
+    for path, mode in masks:
+        if mode != "1777":
+            lines.append(f"! mountpoint -q {q(str(path))} || mount -c -o remount,ro,bind {q(str(path))}")
+    lines += ['cd "$(pwd -P)" 2>/dev/null || cd /',
               "set +e",
               f'{" ".join(SETPRIV)} "$@" &',
               "c=$!",
