@@ -341,6 +341,40 @@ def test_tcp_not_matching_joints(tmp_path):
     assert not A.tcp_matches_joints(StubEpisode(tmp_path, stream(mutate=shift))).passed
 
 
+def _shift_one_js(msgs, i, ahead_samples=12, theta=THETA, pick=50, place=150, vel=None):
+    """Replace the /joint_states message stamped at truth sample i with joint positions from ahead_samples
+    truth periods later (the stamp-vs-state race seen under load), optionally with a velocity spike."""
+    stamp = 10.0 + 0.02 * i
+    k = next(k for k, m in enumerate(msgs) if m[0] == A.JOINTS and
+             abs(m[2].header.stamp.sec + m[2].header.stamp.nanosec * 1e-9 - stamp) < 1e-6)
+    u = min(max((i + ahead_samples - pick) / (place - pick - 1), 0.0), 1.0)
+    q = _rot(u * theta)
+    msgs[k] = (msgs[k][0], msgs[k][1], _js(stamp, q, vel or [0.0] * 7))
+    return math.dist(A.fk_tcp(q), A.fk_tcp(_rot(min(max((i - pick) / (place - pick - 1), 0.0), 1.0) * theta)))
+
+
+def test_single_time_shifted_js_sample_is_not_a_failure(tmp_path):
+    msgs = stream(theta=1.5) + [result()]
+    jump = _shift_one_js(msgs, 100, theta=1.5, vel=[3.0] + [0.0] * 6)
+    assert jump > A.TCP_FK_TOL                                # a single-sample comparison would fail
+    ep = StubEpisode(tmp_path, msgs, params={**NOMINAL})
+    r = A.tcp_matches_joints(ep)
+    assert r.passed and r.metrics["max_tcp_fk_err_m"] < 1e-6
+    assert A.grasp_consistency(ep).metrics["max_grasp_follow_err_m"] < 1e-6
+    m = A.motion_limits(ep)                                   # one 3 rad/s sample is not a peak
+    assert m.passed and m.metrics["peak_joint_speed"] < 1.0
+
+
+def test_two_consecutive_fast_js_samples_are_a_peak(tmp_path):
+    msgs = stream()
+    js = [k for k, m in enumerate(msgs) if m[0] == A.JOINTS]
+    for k in js[200:202]:                                     # two adjacent 100 Hz samples (stamps 12.00, 12.01)
+        m = msgs[k][2]
+        msgs[k] = (msgs[k][0], msgs[k][1], _js(m.header.stamp.sec + m.header.stamp.nanosec * 1e-9,
+                                               m.position[:7], [3.0] + [0.0] * 6))
+    assert not A.motion_limits(StubEpisode(tmp_path, msgs)).passed
+
+
 def test_grasped_cube_must_follow_tcp(tmp_path):
     # the arm never moves (spoofer leaves the joints alone) but the "grasped" cube travels
     def still_arm(i, obj, con):

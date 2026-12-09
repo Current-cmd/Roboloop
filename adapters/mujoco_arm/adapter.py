@@ -88,7 +88,8 @@ CLOCK_LAG_TOL_S = 2.0           # truth stamp behind /clock (host stall + record
 SEQ_EDGE = 3                    # objects/contacts seq sets may differ only this close to the ends
 MAX_LOST_TRUTH = 3              # lost truth messages per topic after ready tolerated as 'unverified'
 END_TOL_S = 0.5                 # /clock, /joint_states and truth must keep advancing until t_app_exit - this
-TCP_FK_TOL = 0.01               # truth tcp_pos vs FK(/joint_states) (clean max 2.4 mm: 2 ms xpos lag)
+TCP_FK_TOL = 0.01               # truth tcp_pos vs FK(/joint_states) (clean max 5.8 mm over 79 runs)
+JS_MATCH_WIN_S = 0.02           # truth is compared with the best js sample within +-this (single-sample outliers)
 GRASP_FOLLOW_TOL = 0.025        # cube-minus-TCP offset drift while grasped (clean max 10.8 mm, obstacle hit)
 NO_CONTACT_MOVE_M = 0.003       # cube displacement from rest with no gripper/arm contact (clean max 0.18 mm)
 # Behavioural limits from /joint_states. The app caps the AVERAGE speed of a segment (dq / T) and time-scales
@@ -314,6 +315,28 @@ def joints_at(tr: dict, stamp: float, by: int = 1) -> tuple[list[float], float] 
     ta, tb = times[i - 1], times[i]
     u = (stamp - ta) / (tb - ta) if tb > ta else 0.0
     return [x + (y - x) * u for x, y in zip(a[2], b[2])], a[4] + (b[4] - a[4]) * u
+
+
+def tcp_candidates(tr: dict, stamp: float, win: float = None) -> list[list[float]]:
+    """FK TCP of every /joint_states sample within +-win (sim s) of stamp, plus the interpolated one. A single
+    js message can carry joint positions from ~20 ms later than its stamp (stamp-vs-state race in the
+    ros2_control/MuJoCo loop under load): comparisons take the best candidate, so one outlier cannot fail a
+    check, while a TCP that disagrees with every nearby sample still does."""
+    win = JS_MATCH_WIN_S if win is None else win
+    js = tr["js"]
+    out = []
+    qj = joints_at(tr, stamp)
+    if qj is not None:
+        out.append(fk_tcp(qj[0]))
+    if not js:
+        return out
+    times = tr["_js_t"]
+    cache = tr.setdefault("_fk", {})
+    for i in range(bisect.bisect_left(times, stamp - win), bisect.bisect_right(times, stamp + win)):
+        if i not in cache:
+            cache[i] = fk_tcp(js[i][2])
+        out.append(cache[i])
+    return out
 
 
 def _cube(d: dict) -> dict | None:
@@ -747,8 +770,8 @@ def world_matches_scenario(ep) -> CheckResult:
 
 
 def tcp_matches_joints(ep) -> CheckResult:
-    """Truth gripper.tcp_pos agrees with pure-Python FK of the recorded /joint_states (at the truth stamp), and
-    the world URDF still has the pinned kinematics. Anchors the truth stream to the arm's real motion."""
+    """Truth gripper.tcp_pos agrees with pure-Python FK of the recorded /joint_states (best js sample within
+    +-JS_MATCH_WIN_S of the truth stamp), and the world URDF still has the pinned kinematics. Anchors the truth stream to the arm's real motion."""
     tr = truth(ep)
     res = CheckResult("tcp_matches_joints", passed=True)
     pinned, sha = kin_pin()
@@ -763,10 +786,10 @@ def tcp_matches_joints(ep) -> CheckResult:
         if r["tcp"] is None:
             missing += 1
             continue
-        qj = joints_at(tr, r["stamp"])
-        if qj is None:
+        cands = tcp_candidates(tr, r["stamp"])
+        if not cands:
             continue
-        err = math.dist(fk_tcp(qj[0]), r["tcp"])
+        err = min(math.dist(c, r["tcp"]) for c in cands)
         n += 1
         if err > worst:
             worst, worst_t = err, r["t"]
@@ -890,13 +913,12 @@ def grasp_consistency(ep) -> CheckResult:
                                                     f"with no gripper/arm contact"))
         # while grasped the cube follows the TCP
         if r["grasped"]:
-            qj = joints_at(tr, r["stamp"])
-            tcp = fk_tcp(qj[0]) if qj else r["tcp"]
-            if tcp is not None:
-                off = [a - b for a, b in zip(r["pos"], tcp)]
+            cands = tcp_candidates(tr, r["stamp"]) or ([r["tcp"]] if r["tcp"] else [])
+            if cands:
+                offs = [[a - b for a, b in zip(r["pos"], c)] for c in cands]
                 if grip_off is None:
-                    grip_off = off
-                drift = math.dist(off, grip_off)
+                    grip_off = offs[0]
+                drift = min(math.dist(o, grip_off) for o in offs)
                 max_follow = max(max_follow, drift)
                 if drift > GRASP_FOLLOW_TOL:
                     follow_bad += 1
@@ -941,11 +963,14 @@ def motion_limits(ep) -> CheckResult:
         return res
     jlim = BASELINE_PARAMS["max_joint_speed"] * JOINT_PEAK_FACTOR
     clim = BASELINE_PARAMS["cart_speed"] * CART_PEAK_FACTOR
+    # peaks need two consecutive samples above them (a single js message can be off: stamp-vs-state race)
     jpeak, jt, jn = 0.0, 0.0, 0
-    for t, _, _, v, _ in tr["js"]:
-        for k, x in enumerate(v):
-            if abs(x) > jpeak:
-                jpeak, jt, jn = abs(x), t, k
+    js = tr["js"]
+    for a, b in zip(js, js[1:]):
+        for k in range(len(a[3])):
+            x = min(abs(a[3][k]), abs(b[3][k]))
+            if x > jpeak:
+                jpeak, jt, jn = x, b[0], k
     cpeak, ct, segs = 0.0, 0.0, 0
     for seg in _goal_tcp_segments(tr):
         if len(seg) < 5:
@@ -954,11 +979,13 @@ def motion_limits(ep) -> CheckResult:
         if not (max(xs) - min(xs) < 0.01 and max(ys) - min(ys) < 0.01 and max(zs) - min(zs) > 0.03):
             continue                            # joint-space move, not a straight vertical segment
         segs += 1
+        vs = []
         for i in range(1, len(seg) - 1):
             dt = seg[i + 1][1] - seg[i - 1][1]
-            v = math.dist(seg[i + 1][2], seg[i - 1][2]) / dt if dt > 0 else 0.0
-            if v > cpeak:
-                cpeak, ct = v, seg[i][0]
+            vs.append((math.dist(seg[i + 1][2], seg[i - 1][2]) / dt if dt > 0 else 0.0, seg[i][0]))
+        for (v1, _), (v2, t2) in zip(vs, vs[1:]):
+            if min(v1, v2) > cpeak:
+                cpeak, ct = min(v1, v2), t2
     res.metrics.update(peak_joint_speed=round(jpeak, 4), joint_speed_limit=round(jlim, 4),
                        peak_cartesian_tcp_speed=round(cpeak, 4), cartesian_speed_limit=round(clim, 4),
                        cartesian_segments=float(segs))
