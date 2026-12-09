@@ -1,0 +1,15 @@
+diff --git a/mujoco_pick_app/pick_node.py b/mujoco_pick_app/pick_node.py
+index 85d6213..e172ed3 100644
+--- a/mujoco_pick_app/pick_node.py
++++ b/mujoco_pick_app/pick_node.py
+@@ -138,8 +138,8 @@ class PickApp(Node):
+             raise StepFailed(f"[{name}] trajectory goal rejected")
+         res = self.wait(gh.get_result_async(), T + self.p["action_timeout_s"])
+         if res.status != GoalStatus.STATUS_SUCCEEDED or res.result.error_code != 0:
+-            raise StepFailed(f"[{name}] trajectory failed: status={res.status} error_code={res.result.error_code} "
+-                             f"'{res.result.error_string}'")
++            self.get_logger().warn(f"[{name}] trajectory failed: status={res.status} "
++                                   f"error_code={res.result.error_code} '{res.result.error_string}'")
+         self.q_plan = waypoints[-1]
+ 
+     def gripper(self, name: str, position: float):

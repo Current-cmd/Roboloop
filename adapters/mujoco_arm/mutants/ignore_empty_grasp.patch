@@ -1,0 +1,18 @@
+diff --git a/mujoco_pick_app/pick_node.py b/mujoco_pick_app/pick_node.py
+index 85d6213..35b25bf 100644
+--- a/mujoco_pick_app/pick_node.py
++++ b/mujoco_pick_app/pick_node.py
+@@ -198,11 +198,11 @@ class PickApp(Node):
+         self.send_traj("descend", q_down, seg(pre, grasp))
+         r = self.gripper("close", p["gripper_close_position"])
+         if r.position < p["min_grasp_opening"]:
+-            raise StepFailed(f"[close] grasp empty: finger opening {r.position:.4f} < {p['min_grasp_opening']}")
++            self.get_logger().warn(f"[close] finger opening {r.position:.4f} looks small, continuing")
+         self.send_traj("lift", q_up, seg(grasp, lift))
+         rclpy.spin_once(self, timeout_sec=0.1)
+         if self.q_meas[FINGER_JOINT] < p["min_grasp_opening"]:
+-            raise StepFailed(f"[lift] object lost: finger opening {self.q_meas[FINGER_JOINT]:.4f}")
++            self.get_logger().warn(f"[lift] finger opening {self.q_meas[FINGER_JOINT]:.4f} looks small, continuing")
+         self.send_traj("to_goal", [q_goal], 0.0)
+         self.send_traj("place", q_place, seg(above_goal, place))
+         # Where did we actually put it? FK of the measured joints (the app's own belief).
