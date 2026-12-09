@@ -1,9 +1,38 @@
 {
-  "_doc": "Dev scenarios for adapters/apex_mr (T1: mock ros2_control, replay of the frozen cliff ADG in fixtures/). params: task (fixture task), expect_success (default true; false = a fault is injected by the adapter and the app must fail honestly, i.e. exit non-zero), fault (optional adapter-owned fault injector: controller to deactivate, after_s = seconds after the watched arm first moves).",
+  "_doc": "Dev scenarios for adapters/apex_mr (T1: mock ros2_control, replay of the frozen cliff ADG in fixtures/). params: task (fixture task), expect_success (default true; false = the adapter injects a fault and the app must fail honestly), fault (adapter-owned fault injector: controller to deactivate, after_s = seconds after the watched arm first moves, inert = true for the feasible twin: same procs and argv, nothing is switched).",
   "scenarios": [
-    {"id": "cliff", "seed": 1, "params": {"task": "cliff"}},
-    {"id": "cliff_ctrl_fault", "seed": 1,
-     "params": {"task": "cliff", "expect_success": false,
-                "fault": {"controller": "left_arm_controller", "arm_prefix": "left_arm_joint_", "after_s": 20.0}}}
+    {
+      "id": "cliff",
+      "seed": 1,
+      "params": {
+        "task": "cliff"
+      }
+    },
+    {
+      "id": "cliff_ctrl_fault",
+      "seed": 1,
+      "params": {
+        "task": "cliff",
+        "expect_success": false,
+        "fault": {
+          "controller": "left_arm_controller",
+          "arm_prefix": "left_arm_joint_",
+          "after_s": 20.0
+        }
+      }
+    },
+    {
+      "id": "cliff_ctrl_twin",
+      "seed": 1,
+      "params": {
+        "task": "cliff",
+        "fault": {
+          "controller": "left_arm_controller",
+          "arm_prefix": "left_arm_joint_",
+          "after_s": 20.0,
+          "inert": true
+        }
+      }
+    }
   ]
 }

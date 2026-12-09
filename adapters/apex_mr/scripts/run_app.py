@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""App wrapper for APEX-MR: wait for the arm controllers, run lego.launch.py, exit with lego_node's code.
+"""App wrapper for APEX-MR: wait for the arm controllers, run lego_node, exit with lego_node's real code.
 
 Two known issues are handled here without touching APEX-MR:
 1. Controller startup race: lego_node can send its trajectory before left/right_arm_controller are
    active. The robot stack (demo.launch.py) runs as a separate proc; this wrapper polls
    /controller_manager/list_controllers until every required controller is `active` and /joint_states
-   is publishing, and only then starts lego.launch.py with bringup:=false.
-2. `ros2 launch` exits 0 even when lego_node dies with 1. The wrapper reads the launch output and exits
-   with the code launch prints for lego_node ("process has died [pid N, exit code C, ...]" or
-   "process has finished cleanly"). If no such line appears, it exits 3 (lego_node's fate unknown) unless
-   launch itself exited non-zero.
+   is publishing, and only then starts the launch command.
+2. `ros2 launch` exits 0 even when lego_node dies with 1. The launch command is the adapter's own
+   scripts/app.launch.py, which includes lego.launch.py and registers an OnProcessExit handler: launch
+   writes `lego_node <returncode>` to a pipe this wrapper created (ROBOLOOP_EXIT_FD; lego_node does not
+   inherit it). Nothing printed on stdout is parsed, so a node cannot fake its exit status by printing
+   launch-like lines. No record: exit 3 (lego_node's fate unknown) unless launch itself exited non-zero.
+   More than one record: exit 3 as well (something else wrote to the pipe).
 
-Usage: run_app.py [--controllers a,b,c] [--wait-timeout S] -- ros2 launch apex_mr lego.launch.py ...
+Usage: run_app.py [--controllers a,b,c] [--wait-timeout S] -- ros2 launch <app.launch.py> ...
 """
 import argparse
 import os
@@ -22,8 +24,7 @@ import sys
 import time
 
 NODE = "lego_node"
-DIED = re.compile(r"\[(?:ERROR|INFO)\] \[" + NODE + r"-\d+\]: process has died \[pid \d+, exit code (-?\d+)")
-CLEAN = re.compile(r"\[INFO\] \[" + NODE + r"-\d+\]: process has finished cleanly")
+RECORD = re.compile(r"^" + NODE + r" (-?\d+)$")
 
 
 def say(text):
@@ -82,7 +83,10 @@ def main():
         sys.exit(4)
     say(f"stack ready after {time.monotonic() - t0:.1f}s; starting: {' '.join(cmd)}")
 
-    child = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    rfd, wfd = os.pipe()
+    env = dict(os.environ, ROBOLOOP_EXIT_FD=str(wfd))
+    child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, pass_fds=(wfd,), env=env)
+    os.close(wfd)
 
     def forward(sig, _frame):
         if child.poll() is None:
@@ -90,21 +94,23 @@ def main():
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, forward)
 
-    node_code = None
-    for raw in iter(child.stdout.readline, b""):
-        line = raw.decode(errors="replace")
-        sys.stdout.write(line)
-        sys.stdout.flush()
-        m = DIED.search(line)
-        if m:
-            node_code = int(m.group(1))
-        elif CLEAN.search(line):
-            node_code = 0
+    chunks = []
+    while True:
+        try:
+            data = os.read(rfd, 4096)
+        except InterruptedError:
+            continue
+        if not data:
+            break
+        chunks.append(data)
+    os.close(rfd)
     launch_code = child.wait()
-    if node_code is None:
-        code = launch_code if launch_code not in (0, None) else 3
-        say(f"no exit line for {NODE} in the launch output; launch exited {launch_code}; exiting {code}")
+    records = [m for m in (RECORD.match(x.strip()) for x in b"".join(chunks).decode(errors="replace").splitlines()) if m]
+    if len(records) != 1:
+        code = launch_code if launch_code not in (0, None) and not records else 3
+        say(f"{len(records)} exit records for {NODE} from launch; launch exited {launch_code}; exiting {code}")
     else:
+        node_code = int(records[0].group(1))
         # a negative code means lego_node was killed by a signal; report it as 128+signal like a shell
         code = node_code if node_code >= 0 else 128 + (-node_code)
         say(f"{NODE} exit code {node_code} (launch exited {launch_code}); exiting {code}")

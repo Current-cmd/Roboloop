@@ -43,10 +43,16 @@ RECORD = [
     "/robot_description",                              # the URDF the robot stack runs, checked against the pin
     "/monitored_planning_scene",                       # claims: attach/detach as applied by move_group
     "/roboloop/claims/entity_pose",                    # claims: lego_node's brick teleports (proxy)
-    "/roboloop/fault",                                 # adapter fault injector events
     "/left_arm_controller/controller_state",           # commanded reference for tracking error
     "/right_arm_controller/controller_state",
 ]
+
+
+# Topics whose publishers the privileged stack monitor watches (expected publisher sets: apex_checks.EXPECTED_PUBS)
+# and controller_manager services that must have exactly one server.
+MONITOR_TOPICS = ["/joint_states", "/left_arm_controller/controller_state", "/right_arm_controller/controller_state",
+                  *ACTION_STATUS, "/monitored_planning_scene", "/robot_description"]
+MONITOR_SERVICES = ["/controller_manager/list_controllers", "/controller_manager/switch_controller"]
 
 
 def _sh(*parts: str) -> str:
@@ -121,23 +127,37 @@ class ApexMrAdapter:
         shutil.copy2(FIXTURES / "outputs" / "lego" / task / "adg.txt", out / "lego" / task / "adg.txt")
         shutil.copytree(FIXTURES / "outputs" / "steps", out / "steps")
 
+        # <work>/private: privileged evidence (stack monitor, fault injector config and records). It exists
+        # before any proc starts, so core's sandbox hides it from the app (isolate.sandbox_prefix).
+        private = work_dir / "private"
+        private.mkdir(mode=0o700)
+
         py = sys.executable
-        launch = ["ros2", "launch", "apex_mr", "lego.launch.py", f"task:={task}", "load_adg:=true",
+        launch = ["ros2", "launch", str(SCRIPTS / "app.launch.py"), f"task:={task}", "load_adg:=true",
                   "use_rviz:=false", "bringup:=false", "shutdown_on_exit:=true", f"seed:={scenario.seed}",
                   f"output_root:={out}", f"kit_dir:={kit}"]
+        monitor = [py, str(SCRIPTS / "stack_monitor.py"), "--out", str(private / apex_checks.MONITOR_FILE)]
+        for topic in MONITOR_TOPICS:
+            monitor += ["--topic", topic]
+        for service in MONITOR_SERVICES:
+            monitor += ["--service", service]
         procs = [
             ProcSpec("app", _sourced(install, [py, str(SCRIPTS / "run_app.py"), "--", *launch])),
             ProcSpec("robot_stack", _sourced(MAIN_WS / "install", [
                 "ros2", "launch", "dual_gp4_moveit_config", "demo.launch.py", "use_rviz:=false"]), privileged=True),
             ProcSpec("set_pose_proxy", _sourced(MAIN_WS / "install", [py, str(SCRIPTS / "set_pose_proxy.py")]),
                      privileged=True),
+            ProcSpec("stack_monitor", _sourced(MAIN_WS / "install", monitor), privileged=True),
         ]
         fault = scenario.params.get("fault")
         if fault:
+            # same argv for the real fault and its feasible twin (fault.inert): the mode is in a private file
+            cfg = {"controller": fault["controller"], "arm_prefix": fault.get("arm_prefix", "left_arm_joint_"),
+                   "after_s": float(fault["after_s"]), "inert": bool(fault.get("inert", False))}
+            (private / "injector.json").write_text(json.dumps(cfg))
             procs.append(ProcSpec("fault_injector", _sourced(MAIN_WS / "install", [
-                py, str(SCRIPTS / "fault_injector.py"), "--controller", fault["controller"],
-                "--arm-prefix", fault.get("arm_prefix", "left_arm_joint_"), "--after", str(fault["after_s"])]),
-                privileged=True))
+                py, str(SCRIPTS / "fault_injector.py"), "--config", str(private / "injector.json"),
+                "--out", str(private / apex_checks.FAULT_FILE)]), privileged=True))
         return LaunchSpec(
             procs=procs,
             # Ready = execution has started (move_group accepted the replay trajectory). Start-up (stack,
