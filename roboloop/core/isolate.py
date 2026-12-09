@@ -32,9 +32,40 @@ NS_FLAGS = ["--user", "--map-root-user", "--pid", "--fork", "--kill-child", "--m
 SETPRIV = ["setpriv", "--bounding-set=-all", "--inh-caps=-all", "--no-new-privs", "--"]
 # The app-visible part of an episode lives in an opaque area, runs/.areas/<random id>/, so no path or env
 # value the app can see carries the run name, scenario id or seed. It is moved into the run dir after
-# teardown (collect_area): work -> <run>/work, tmp, ros_home, ros_log -> <run>/logs/ros, logs/* -> <run>/logs.
-AREA_DIRS = ("work", "tmp", "ros_home", "ros_log", "logs")
+# teardown (collect_area): work -> <run>/work, tmp, ros_home, ros_log -> <run>/logs/ros, logs/* -> <run>/logs,
+# bag -> <run>/bag. Only EXPOSED is bound into the sandbox, and only sandboxed procs get the exposed ROS
+# log/home/tmp dirs; the recorder, monitor and privileged procs use core/* (their logs name the bag path,
+# scenario args, ...), and the recorder writes the bag here too so even its path names no run.
+AREA_DIRS = ("work", "tmp", "ros_home", "ros_log", "logs", "core/ros_log", "core/ros_home", "core/tmp")
 EXPOSED = ("work", "tmp", "ros_home", "ros_log")   # bound read-write into the sandbox
+
+
+def area_env(area: Path, sandboxed: bool) -> dict[str, str]:
+    base = Path(area) if sandboxed else Path(area) / "core"
+    return {"ROS_LOG_DIR": str(base / "ros_log"), "ROS_HOME": str(base / "ros_home"), "TMPDIR": str(base / "tmp")}
+
+
+def scan_exposed(area: Path, needles: list[str], max_bytes: int = 5_000_000) -> list[str]:
+    """Files the sandbox could read (exposed area dirs, minus work/private) that contain a needle
+    (run dir name, scenario id, seed): 'relpath: needle'. Empty means nothing leaked through them."""
+    needles = [n for n in dict.fromkeys(needles) if n]
+    hits = []
+    for sub in EXPOSED:
+        base = Path(area) / sub
+        for f in sorted(base.rglob("*")) if base.is_dir() else []:
+            rel = f.relative_to(area)
+            if rel.parts[:2] == ("work", "private") or not f.is_file() or f.is_symlink():
+                continue
+            try:
+                if f.stat().st_size > max_bytes:
+                    continue
+                data = f.read_bytes()
+            except OSError:
+                continue
+            for n in needles:
+                if n.encode() in data or n in str(rel):
+                    hits.append(f"{rel}: {n}")
+    return hits
 
 
 def new_area(runs_dir: Path) -> Path:
@@ -50,7 +81,9 @@ def collect_area(area: Path, run_dir: Path) -> None:
     if not area.is_dir():
         return
     moves = [("work", run_dir / "work"), ("tmp", run_dir / "tmp"), ("ros_home", run_dir / "ros_home"),
-             ("ros_log", run_dir / "logs" / "ros")]
+             ("ros_log", run_dir / "logs" / "ros"), ("bag", run_dir / "bag"),
+             ("core/ros_log", run_dir / "logs" / "ros"), ("core/tmp", run_dir / "tmp"),
+             ("core/ros_home", run_dir / "ros_home")]
     for name, dest in moves:
         src = area / name
         if not src.exists():

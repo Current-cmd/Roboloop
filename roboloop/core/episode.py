@@ -73,6 +73,7 @@ def redact(meta: dict, scenario) -> dict:
         for item in [*(p.get("liveness") or {}).get("stopped", []), *(p.get("liveness") or {}).get("vanished", [])]:
             item["cmd"] = REDACTED
     out["swept"] = [s.split(" ", 1)[0] + " " + REDACTED for s in out.get("swept", [])]
+    out["leaks"] = [REDACTED] * len(out.get("leaks") or [])
     out.pop("proc_files", None)
     return out
 
@@ -135,8 +136,10 @@ def execute(adapter, adapter_dir: Path | None, scenario, runs_dir: Path, overrid
             meta["workspace_digest"] = digest.workspace_digest(built_from, procs, subs, meta["proc_files"], generated)
             meta.update(capture_inputs(adapter, repos, run_dir))
             write_meta(run_dir, disk(meta))
+            seed = str(scenario.seed)
+            secrets = [scenario.id, scenario_hash(scenario)] + ([seed] if len(seed) >= 4 else [])  # short seeds match noise
             meta.update(run_episode(spec, run_dir, runs_dir, domain_range, area=area,
-                                    ro_paths=[*repos.values(), *built_from.values()]))
+                                    ro_paths=[*repos.values(), *built_from.values()], secrets=secrets))
         else:
             meta["workspace_digest"] = meta["code_digest"]
     except Exception as error:  # noqa: BLE001 - any Roboloop/host/adapter failure is infra_error

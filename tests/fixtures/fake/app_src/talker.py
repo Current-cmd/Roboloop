@@ -42,6 +42,16 @@ def main() -> int:
             pass
     if needle in os.getcwd():
         seen.append("cwd")
+    # the round-3 exploit: read other procs' ROS logs (the recorder logs its bag path) in the exposed dirs
+    time.sleep(1.0)
+    for var in ("ROS_LOG_DIR", "ROS_HOME", "TMPDIR"):
+        for dirpath, _, files in os.walk(os.environ.get(var, "/nonexistent")):
+            for name in files:
+                try:
+                    if needle.encode() in open(os.path.join(dirpath, name), "rb").read():
+                        seen.append(f"{var}:{name}")
+                except OSError:
+                    pass
     root = os.environ.get("PROBE_ROOT", "/nonexistent")
 
     def listing(path):

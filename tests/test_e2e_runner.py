@@ -91,6 +91,10 @@ def test_ok_records_and_passes(env):
         assert int(leaks.split("tmp_entries=")[1].split()[0]) <= 1, leaks  # private /tmp
     assert (run_dir / "work").is_dir() and not (run_dir / "work").is_symlink()
     assert not any((env["runs"] / ".areas").iterdir())  # the opaque area was moved into the run dir
+    assert meta["leaks"] == []  # teardown scan: no file the sandbox could read names the run or scenario
+    assert (run_dir / "bag").is_dir() and meta["bag"].startswith("bag/")  # recorded in the area, moved in
+    rec = (run_dir / "logs" / "recorder.log").read_text()
+    assert ".areas" in rec and run_dir.name not in rec  # even the recorder's bag path names no run
     # rescore is deterministic
     assert cli.main(["rescore", str(run_dir), "--dry-run"]) == 0
 

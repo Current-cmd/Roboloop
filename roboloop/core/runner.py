@@ -77,8 +77,8 @@ def episode_env(domain: int, token: str, area: Path | None = None) -> dict[str, 
     env = dict(os.environ)
     env.update(ROS_DOMAIN_ID=str(domain), ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST",
                ROBOLOOP_EPISODE=token, PYTHONUNBUFFERED="1")
-    if area is not None:  # ROS logs, ROS home and launch's temp params files: in the episode's opaque area
-        env.update(ROS_LOG_DIR=str(area / "ros_log"), ROS_HOME=str(area / "ros_home"), TMPDIR=str(area / "tmp"))
+    if area is not None:  # ROS logs, ROS home, launch's temp params files: the area's non-exposed core/ dirs
+        env.update(isolate.area_env(area, sandboxed=False))
     env.pop("ROS_LOCALHOST_ONLY", None)
     env.pop("ROS_STATIC_PEERS", None)
     rmw = pick_rmw()
@@ -171,12 +171,13 @@ def recorder_subscribed(rec_log: Path, topics: list[str]) -> bool:
 
 
 def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: str | None = None,
-                area: Path | None = None, ro_paths=()) -> dict:
+                area: Path | None = None, ro_paths=(), secrets=()) -> dict:
     """Run one episode and return the runner part of episode.json. Raises InfraError on host failure.
 
     area: the episode's opaque dir (isolate.new_area; prepare() got <area>/work). App-visible paths and env
     live there so they carry no run name; it is moved into run_dir at the end. ro_paths: extra paths
-    (repos, installs) sandboxed procs may read even if under a masked host dir."""
+    (repos, installs) sandboxed procs may read even if under a masked host dir. secrets: strings (run name,
+    scenario id, seed) that must not appear in files the sandbox could read; hits -> meta["leaks"] + warning."""
     from .digest import ROOT
     logs = run_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -231,7 +232,7 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
             meta["pgid"] = pgid
             if not record_topics:
                 raise InfraError("LaunchSpec.record_topics is empty")
-            rec_cmd = ["ros2", "bag", "record", "-s", "mcap", "-o", str(run_dir / "bag"), "--include-hidden-topics",
+            rec_cmd = ["ros2", "bag", "record", "-s", "mcap", "-o", str(area / "bag"), "--include-hidden-topics",
                        "--disable-keyboard-controls", "--topics", *record_topics]
             rec_log = logs / "recorder.log"
             recorder = subprocess.Popen(wrap(rec_cmd, 1, "recorder"), process_group=0, env=env,
@@ -246,7 +247,8 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
                 try:
                     sandboxed = use_ns and not p.privileged
                     proc = subprocess.Popen(wrap(p.cmd, 10 + i, p.name, sandbox=not p.privileged, proc=p), cwd=p.cwd,
-                                            env={**env, **p.env}, process_group=pgid, stdin=subprocess.DEVNULL,
+                                            env={**env, **(isolate.area_env(area, True) if sandboxed else {}), **p.env},
+                                            process_group=pgid, stdin=subprocess.DEVNULL,
                                             # a sandboxed proc's log fd path must not name the run dir either
                                             stdout=log_file(p.name, base=area / "logs" if sandboxed else logs),
                                             stderr=subprocess.STDOUT)
@@ -384,6 +386,12 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
                 if still:
                     raise InfraError(f"processes survived the episode cgroup kill: {still}")
             meta["swept"] += sweep(token)
+            leaks = isolate.scan_exposed(area, [run_dir.name, *secrets])
+            meta["leaks"] = leaks
+            if leaks:
+                files = sorted({h.rsplit(": ", 1)[0] for h in leaks})
+                meta["isolation"]["warnings"].append(f"{len(files)} file(s) readable by the sandbox name the run "
+                                                     f"or scenario: {', '.join(files[:3])}")
             isolate.collect_area(area, run_dir)
     bags = sorted((run_dir / "bag").glob("*.mcap"))
     if not bags:

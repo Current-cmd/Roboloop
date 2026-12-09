@@ -40,3 +40,18 @@ def test_sandbox_script_never_names_the_run_dir(tmp_path):
     area = isolate.new_area(runs)
     argv = isolate.sandbox_prefix(area, runs, Path(__file__).resolve().parents[1], [tmp_path / "repo"])
     assert "scenario" not in " ".join(argv) and str(area) in argv[argv.index("-c") + 1]
+
+
+def test_scan_exposed_and_env_split(tmp_path):
+    area = isolate.new_area(tmp_path / "runs")
+    run = "20260101-000000-adapter-obstacle_on_goal-1"
+    (area / "ros_log" / "rec.log").write_text(f"Starting recording to '/runs/{run}/bag'")
+    (area / "work" / "private" ).mkdir()
+    (area / "work" / "private" / "world.json").write_text("obstacle_on_goal")   # hidden from the app: fine
+    (area / "core" / "ros_log" / "sim.log").write_text("obstacle_on_goal")      # not exposed: fine
+    (area / "tmp" / "ok.txt").write_text("nothing here")
+    hits = isolate.scan_exposed(area, [run, "obstacle_on_goal", ""])
+    assert hits == [f"ros_log/rec.log: {run}", "ros_log/rec.log: obstacle_on_goal"]
+    assert isolate.area_env(area, True)["ROS_LOG_DIR"] == str(area / "ros_log")
+    assert isolate.area_env(area, False)["ROS_LOG_DIR"] == str(area / "core" / "ros_log")
+    assert all(not v.startswith(str(area / s)) for v in isolate.area_env(area, False).values() for s in isolate.EXPOSED)

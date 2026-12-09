@@ -98,6 +98,12 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
 - Ledger rows carry `prev` = sha256 of the previous line (chain starts after the existing 180 rows).
 - ReadyProbe.cmd: one probe at a time, backoff 0.2 s doubling to 2 s, env `ROBOLOOP_READY_REMAINING_S`
   (seconds left before ready timeout) so a probe may block internally; output in `logs/ready_probe.log`.
+- Round 3: only sandboxed procs get the exposed area's `ros_log`/`ros_home`/`tmp`; the recorder, core
+  monitor, ready probe and privileged procs get `<area>/core/*`, which the sandbox never sees (the
+  recorder's log names the bag path). The recorder writes the bag to `<area>/bag` (moved to `<run>/bag`).
+  At teardown every file under the exposed area dirs (minus `work/private`) is scanned for the run dir
+  name, scenario id, scenario hash and seed (if >= 4 digits): hits -> `episode.json` `leaks` and an
+  isolation warning in the report (redacted for held-out runs).
 - All procs get `ROS_LOG_DIR`, `ROS_HOME`, `TMPDIR` in the opaque area (moved afterwards to
   `<run>/logs/ros`, `<run>/ros_home`, `<run>/tmp`; launch's temp params files honour TMPDIR). Nothing is
   written to ~/.ros or /tmp by an episode. Sandboxed procs' logs are written in the area too (their fd
