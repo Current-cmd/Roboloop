@@ -592,7 +592,9 @@ def graph_integrity(ep) -> CheckResult:
                 names = pubs.get(topic)
                 if not isinstance(names, list):
                     continue
-                nodes.update(map(str, names))
+                # a publisher whose node discovery is incomplete reads _NODE_NAME_UNKNOWN_: counted, but
+                # not compared as a distinct node (it is usually the same node, seen early)
+                nodes.update(n for n in map(str, names) if "_NODE_NAME_UNKNOWN_" not in n)
                 if len(names) > worst:
                     worst, worst_t = len(names), t
                 zero += not names

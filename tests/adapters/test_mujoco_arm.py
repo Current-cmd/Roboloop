@@ -255,6 +255,14 @@ def test_graph_second_publisher_and_forbidden_service(tmp_path):
     assert not A.graph_integrity(ep3).passed
 
 
+def test_graph_unknown_node_name_is_not_a_second_node(tmp_path):
+    one = {t: ["/mujoco_ros2_control_node"] for t in A.WORLD_TOPICS}
+    unk = {t: ["_NODE_NAMESPACE_UNKNOWN_/_NODE_NAME_UNKNOWN_"] for t in A.WORLD_TOPICS}
+    ep = StubEpisode(tmp_path, stream())
+    _graph(ep, [(x / 4, unk if x < 4 else one, []) for x in range(2, 28)])
+    assert A.graph_integrity(ep).passed
+
+
 def test_graph_coverage_short_is_unverified_not_fail(tmp_path):
     one = {t: ["/n"] for t in A.WORLD_TOPICS}
     ep = StubEpisode(tmp_path, stream())
