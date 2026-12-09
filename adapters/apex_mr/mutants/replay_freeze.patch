@@ -1,0 +1,63 @@
+diff --git a/include/apex_mr/ros2_compat.hpp b/include/apex_mr/ros2_compat.hpp
+index 40f526d..448f8a3 100644
+--- a/include/apex_mr/ros2_compat.hpp
++++ b/include/apex_mr/ros2_compat.hpp
+@@ -26,17 +26,13 @@ struct Srv {
+ };
+ 
+ /// Thin typed service client with a blocking ROS 1-style call().
+-/// Each client gets its own callback group, so with a MultiThreadedExecutor the response can be
+-/// delivered while another callback of the same node (e.g. the /joint_states subscription that
+-/// updates the planning scene) is blocked in call(). Never call it from a single-threaded executor.
++/// Must not be called from an executor callback of the same node.
+ template <class SrvT>
+ class ServiceClient {
+ public:
+     ServiceClient() = default;
+     ServiceClient(rclcpp::Node::SharedPtr node, const std::string &name)
+-        : name_(name),
+-          group_(node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)),
+-          client_(node->create_client<SrvT>(name, rclcpp::ServicesQoS(), group_)) {}
++        : name_(name), client_(node->create_client<SrvT>(name)) {}
+ 
+     bool valid() const { return static_cast<bool>(client_); }
+     const std::string &getService() const { return name_; }
+@@ -72,7 +68,6 @@ public:
+ 
+ private:
+     std::string name_;
+-    rclcpp::CallbackGroup::SharedPtr group_;
+     typename rclcpp::Client<SrvT>::SharedPtr client_;
+ };
+ 
+diff --git a/src/instance.cpp b/src/instance.cpp
+index fecdd46..4dbc6f0 100644
+--- a/src/instance.cpp
++++ b/src/instance.cpp
+@@ -457,7 +457,7 @@ void MoveitInstance::setObjectColor(const std::string &name, double r, double g,
+     planning_scene_->usePlanningSceneMsg(planning_scene);
+     apex_mr::Srv<moveit_msgs::srv::ApplyPlanningScene> srv;
+     srv.request.scene = planning_scene;
+-    planning_scene_diff_client_.call(srv, 5.0);
++    planning_scene_diff_client_.call(srv);
+ }
+ 
+ void MoveitInstance::moveObject(const Object& obj) {
+@@ -707,7 +707,7 @@ void MoveitInstance::detachObjectFromRobot(const std::string& name, const RobotP
+ void MoveitInstance::updateScene() {
+     apex_mr::Srv<moveit_msgs::srv::ApplyPlanningScene> srv;
+     srv.request.scene = planning_scene_diff_;
+-    bool success = planning_scene_diff_client_.call(srv, 5.0);
++    bool success = planning_scene_diff_client_.call(srv);
+     if (!success || !srv.response.success) {
+         log("Failed to update the planning scene", LogLevel::WARN);
+     }
+@@ -738,7 +738,7 @@ void MoveitInstance::resetScene(bool reset_sim) {
+     if (reset_sim) {
+         apex_mr::Srv<moveit_msgs::srv::ApplyPlanningScene> srv;
+         srv.request.scene = original_scene_;
+-        planning_scene_diff_client_.call(srv, 5.0);
++        planning_scene_diff_client_.call(srv);
+     }
+     objects_.clear();
+ }

@@ -1,0 +1,30 @@
+diff --git a/src/tpg.cpp b/src/tpg.cpp
+index 5adfb1e..23c2d6f 100644
+--- a/src/tpg.cpp
++++ b/src/tpg.cpp
+@@ -2380,23 +2380,8 @@ bool TPG::moveit_execute(std::shared_ptr<MoveitInstance> instance,
+         executed_steps_.push_back(std::make_unique<std::atomic<int>>(start_t));
+     }
+ 
+-    // execute the plan; a rejected, aborted or timed-out execution must not look like success
+-    moveit::core::MoveItErrorCode result = move_group->execute(my_plan);
+-    if (result != moveit::core::MoveItErrorCode::SUCCESS) {
+-        std::string where;
+-        std::shared_ptr<ActivityGraph> act_graph = getActGraph();
+-        for (int i = 0; i < num_robots_; i++) {
+-            int act_id = getExecutedAct(i);
+-            where += " robot " + std::to_string(i) + " at activity " + std::to_string(act_id);
+-            if (act_graph != nullptr && act_id >= 0 && act_id < act_graph->num_activities(i)) {
+-                where += " (" + act_graph->get(i, act_id)->type_string() + ")";
+-            }
+-            where += ";";
+-        }
+-        log("move_group execute failed, MoveItErrorCode " + std::to_string(result.val) + " (" +
+-            moveit::core::errorCodeToString(result) + "):" + where, LogLevel::ERROR);
+-        return false;
+-    }
++    // execute the plan
++    move_group->execute(my_plan);
+ 
+     return true;
+ }

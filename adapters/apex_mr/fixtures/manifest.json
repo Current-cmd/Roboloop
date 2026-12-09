@@ -1,0 +1,29 @@
+{
+  "_doc": "sha256 of every frozen fixture. adg.txt and steps/ come from ~/ros2_ws/apex_outputs (cliff, planned 2026-12-06 with APEX-MR jazzy-port); kit/ is APEX-MR config/lego_tasks at 5efd1a0; robot/dual_gp4.urdf is the /robot_description string published by dual_gp4_moveit_config demo.launch.py (MoveItConfigsBuilder, default xacro args) at Robot_Digital_Twin 653e54c, recorded 2026-12-07; every episode's recorded /robot_description must equal it byte for byte.",
+  "sources": {
+    "apex_mr": "5efd1a0cdfe688f9fb36037388eff39351b57297",
+    "robot_digital_twin": "653e54c67e160416692f23248fa30907d7471132"
+  },
+  "files": {
+    "kit/assembly_tasks/cliff.json": "ea31fe76bd0cc7880021c1ff4045372475a03427162c0ed3248d6dfa5d60538a",
+    "kit/env_setup/env_setup_cliff.json": "9fa0c1f2f8b13721d6ed9a0b8a6376bf936135afed91d702d583b9d24ce8e3be",
+    "kit/lego_library.json": "ed437e2633eefd86a4d98a96f7bc3b8080584371d091f0057adb5bba52ef1008",
+    "kit/plate_calibration.json": "41840b0cdb9b206c4ce56518fd6c4b416610ff8e5c4a458cdc67f1bed2e9dfd6",
+    "kit/robot_properties/gp4_DH.txt": "6c3121758d9a01eb3459915898862c872507abfdc000bd4b18ef79c1a914b964",
+    "kit/robot_properties/gp4_base.txt": "d9dc2206cbf6f982ef6083666375946368a647cab8eb5e14d100d31df7fdf4df",
+    "kit/robot_properties/gp4_tool_DH.txt": "f443cf988840240816ef9438bfcf19de3acf70fcaf247443a176fea6f23ddd18",
+    "kit/robot_properties/gp4_tool_alt_DH.txt": "f149b987a40e950f286957a3709b80f5c63194dc7133ad93786055d8ea687666",
+    "kit/robot_properties/gp4_tool_alt_assemble_DH.txt": "6077c608ecc92c4aaad92072db5e398d3b1f77472851087615e78130c086fc11",
+    "kit/robot_properties/gp4_tool_assemble_DH.txt": "dc3f6a3a78d9721ca074bf4858aa909b592321489ef23c7195691ed6e79b59af",
+    "kit/robot_properties/gp4_tool_disassemble_DH.txt": "0e630c2fbc6ce7fc486a387c26b683b17d382865aeed43fc6fb52813edde3942",
+    "kit/robot_properties/gp4_tool_handover_assemble_DH.txt": "23f6334fabb47958ed9cf2d029782387fffff7a7f82449b1c68d7143203c7301",
+    "kit/robot_properties/r1_base.txt": "d9dc2206cbf6f982ef6083666375946368a647cab8eb5e14d100d31df7fdf4df",
+    "kit/robot_properties/r2_base.txt": "9bba19a0d0276245dc25b97099cac16601fa023a2719aa3b321a5d7b5cab4ca3",
+    "kit/robot_properties/world_base.txt": "4294a3da5f0eb6593413e4bad01397d1d1de758626e6396c9e59ba3ce825c35a",
+    "kit/user_config.json": "7243d9233f789f7585901e184cfc6b82426ca3c41c3a0ba9135fc0f91ed0cf5f",
+    "outputs/lego/cliff/adg.txt": "b5b0bed0029d2a4a71fcf456924b10de442e0642394588b48b187645d743587b",
+    "outputs/steps/cliff_seq.json": "2cb7f0fae5bbb4d1aae5c064d32964cf35885033f16370bddef81017bfc47e1f",
+    "outputs/steps/cliff_steps.csv": "4b3ec4ad648cc703b84fb76ae7e1c11c9ae1b8f52a4913e9c174484356a1ee3d",
+    "robot/dual_gp4.urdf": "7970adc4d1d863fbfdf98908f58e049fab8f79b46c0f09d95f0a3b205c861d33"
+  }
+}
