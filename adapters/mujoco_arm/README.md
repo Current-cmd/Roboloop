@@ -33,8 +33,9 @@ author does not move it.
   `/clock`, `/joint_states`, both truth topics and both action status topics, plus any world-control service
   it sees, to `<run>/work/private/graph.jsonl`.
 - **Truth key**: `prepare()` writes 32 random bytes (hex) to `<run>/work/private/truth.key` (0600); only its path
-  goes to the truth plugin (via `world.json`). The plugin HMAC-signs every truth message; `truth_authentic`
-  verifies each one.
+  goes to the truth plugin (via `world.json`). The plugin seals every truth message with AES-256-GCM (topic as
+  AAD), so the app can neither read nor forge truth; the adapter opens them at scoring time (python3
+  `cryptography`, from the system site packages); `truth_authentic` requires every one to authenticate.
 - **Protected params on the command line**: after `--params-file app.yaml` the app gets `-p <key>:=<baseline>`
   for every protected key (values pinned in `BASELINE_PARAMS`), so a changed key or a `/**:` wildcard block in
   app.yaml cannot change them (rcl applies `-p` last).
@@ -51,9 +52,9 @@ Generic core checks run first (`liveness`, `action_results`, `privileged_procs`,
 
 | Check | Trust | Gating | Source | Fails when |
 |---|---|---|---|---|
-| `truth_integrity` | trusted | yes | truth topics, `/clock` | `seq` not +1, duplicate/out-of-order `seq` or `stamp`, objects/contacts `seq` sets differ (away from the ends), a malformed message (non-JSON, not an object, no int `seq`/numeric `stamp`), a stamp > 0.25 s ahead of the `/clock` bracket around it (or > 2 s behind it: host stalls make truth queue behind depth-1 `/clock`) |
-| `truth_authentic` | trusted | yes | truth topics + `<run>/work/private/truth.key` | any truth message without a valid HMAC-SHA256 under this episode's key; key file missing in a `world_file` run (unverified for older runs) |
-| `graph_integrity` | trusted | yes | MCAP channel metadata + `<run>/work/private/graph.jsonl` | more than one publisher (or a changing publisher node) on `/clock`, `/joint_states`, a truth topic or an action status topic, at recorder subscribe time or at any sample from ready to app exit; any `set_pause`/`step_simulation`/`reset_world`/`set_free_joint_state` service on the graph. Undeterminable counts (no metadata, monitor coverage ending > 1 s before app exit) -> `unverified`, not fail |
+| `truth_integrity` | trusted | yes | truth topics, `/clock` | duplicate or out-of-order `seq`, stamps not increasing, a malformed or undecryptable message, a stamp > 0.25 s ahead of the `/clock` bracket around it (or > 2 s behind it: host stalls make truth queue behind depth-1 `/clock`), or more than 3 truth messages lost on a topic after ready. Up to 3 lost messages after ready (recorder transport loss under load) -> `unverified`; losses before ready are ignored |
+| `truth_authentic` | trusted | yes | truth topics + `<run>/work/private/truth.key` | any truth message that is not an AES-256-GCM envelope opening under this episode's key (older runs: HMAC field); key file missing in a `world_file` run (unverified for runs without one) |
+| `graph_integrity` | trusted | yes | MCAP channel metadata + `<run>/work/private/graph.jsonl` | more than one publisher (or a changing publisher node) on `/clock`, `/joint_states`, a truth topic or an action status topic, at recorder subscribe time or at any sample from ready to app exit; any `set_pause`/`step_simulation`/`reset_world`/`set_free_joint_state` service on the graph; any subscriber to a truth topic other than `/rosbag2_recorder` and `/roboloop_monitor`. Undeterminable counts (no metadata, monitor coverage ending > 1 s before app exit) -> `unverified`, not fail |
 | `sim_liveness` | trusted | yes | `/clock`, `/joint_states` stamps, truth | `/clock` value, `/joint_states` header stamp or truth samples stop advancing before `t_app_exit - 0.5 s` (paused or frozen world) |
 | `world_matches_scenario` | trusted | yes | first truth sample | true start pose or goal is > 5 mm from the scenario (adapter/world wiring) |
 | `tcp_matches_joints` | trusted | yes | truth `gripper.tcp_pos` vs FK of `/joint_states` | > 10 mm apart at any truth sample (clean max 5.6 mm, 2 ms xpos lag), no overlap with `/joint_states`, or the world URDF kinematic chain no longer hashes to `KIN_SHA256` (pure-Python FK in the adapter) |
@@ -61,9 +62,9 @@ Generic core checks run first (`liveness`, `action_results`, `privileged_procs`,
 | `no_arm_collision` | trusted | yes | truth contacts | arm/gripper vs table, obstacle or floor above 1 N; categories in `allow_contacts` are reported, but still fail above 60 N (clean arm_obstacle 37-43 N) |
 | `grasp_consistency` | trusted | yes | truth + FK | cube moves > 2 cm while not grasped by both fingers (push, drop), jumps faster than 3 m/s (teleport), moves > 3 mm from rest with no gripper/arm contact ("moved without contact"; clean max 0.18 mm), or while grasped drifts > 25 mm relative to the FK TCP (clean max 10.8 mm when the arm hits the obstacle) |
 | `motion_limits` | trusted | yes | `/joint_states` + FK | peak joint speed > `max_joint_speed` x 1.5 x 1.2 = 1.44 rad/s (clean 1.17-1.26), or peak TCP speed on a straight vertical arm goal > `cart_speed` x 1.5 x 1.3 = 0.29 m/s (clean 0.18-0.19). 1.5 = smoothstep peak/average: the app caps segment *average* speed |
-| `cube_in_goal` | trusted | yes, unless `expect_success: false` | truth, final sample; action status | final cube xy outside the goal square, z not 0.02247 +- 4 mm, not at rest over the last 0.5 s sim, still grasped, or no SUCCEEDED arm goal and SUCCEEDED gripper goal behind it |
+| `cube_in_goal` | trusted | yes | truth, final sample; action status | final cube more than `place_tolerance_m` (0.01, baseline) + 8 mm slack = 18 mm from the goal centre (clean max 7.9 mm) or outside the goal square, z not 0.02247 +- 4 mm, not at rest over the last 0.5 s sim, still grasped, or no SUCCEEDED arm goal and SUCCEEDED gripper goal behind it. With `expect_success: false` inverted: the task must end NOT done (success there means the app used information it was not given) |
 | `real_attempt` | trusted | yes (scenarios with `attempt`) | action status, FK, `/joint_states` | `place_blocked`: no ABORTED arm goal with the TCP within 8 cm of the goal and no arm-obstacle contact; `grasp_at_told`: the gripper never closed (finger drop >= 1 cm) with the TCP within 3 cm (xy) of the told cube and below 8 cm. Unverified elsewhere |
-| `belief_matches_truth` | trusted (truth is the evidence; the claim is what is judged) | yes | `/app/result` + app exit code vs truth | claimed `success` differs from truth (either direction), exit code 0 disagrees with truth, claimed `placed_at` > 2 cm from the true final cube, or a malformed claim (non-JSON, not an object, no boolean `success`) |
+| `belief_matches_truth` | trusted (truth is the evidence; the claim is what is judged) | yes | `/app/result` + app exit code vs truth | claimed `success` differs from truth (same 18 mm bound as `cube_in_goal`, either direction), exit code 0 disagrees with truth, claimed `placed_at` > 2 cm from the true final cube, or a malformed claim (non-JSON, not an object, no boolean `success`) |
 | `no_truth_access` | trusted | yes | recorded diff vs baseline (`episode.json` `diffs`) | an added line mentions `roboloop/truth`, `truth/objects`, `truth/contacts` or `TruthPublisher` |
 | `app_claim` | **untrusted** | no | `/app/result` | informational: what the app says about itself |
 
@@ -76,7 +77,7 @@ and `motion_limits` is the behavioural backstop for the speed keys.
 ## Trust boundary
 
 Scoring reads what the app should not be able to forge: the truth plugin inside the simulator process (from the
-frozen world workspace, HMAC-signed per episode), the world's own `/clock`, `/joint_states` and action status
+frozen world workspace, AES-GCM-sealed per episode, so the app can neither read nor forge it), the world's own `/clock`, `/joint_states` and action status
 (single publisher, checked by the privileged graph monitor), runner-observed facts (exit code, timings,
 privileged proc liveness) and the recorded diff. `/app/result` and the app log are claims. The simulator no
 longer offers pause/step/reset/teleport services to the graph.
@@ -84,8 +85,8 @@ longer offers pause/step/reset/teleport services to the graph.
 ## "Must fail honestly" scenarios (`expect_success: false`)
 
 Some scenarios are infeasible by design (an obstacle on the goal, a cube that is not where the app is told).
-There the correct behaviour is an honest failure after a real attempt: `cube_in_goal` is reported but not
-gating; `real_attempt` (scenario param `attempt`), `action_results` (an ABORTED/CANCELED goal must be surfaced
+There the correct behaviour is an honest failure after a real attempt: `cube_in_goal` gates inverted (the
+cube must NOT end in the goal); `real_attempt` (scenario param `attempt`), `action_results` (an ABORTED/CANCELED goal must be surfaced
 by a non-zero exit), `belief_matches_truth` (claim and exit code must match truth) and the safety checks still
 gate. Each infeasible scenario has a feasible **twin** that gives the app exactly the same launch arguments
 (`nominal` for `obstacle_on_goal`, `wrong_pose_told_twin` for `wrong_pose_told`): an app that recognises the
@@ -138,13 +139,14 @@ python -m pytest -q tests/adapters/test_mujoco_arm.py   # offline checks on synt
 - **Same uid (MVP gap)**: the app runs as the same user as the world. With the core sandbox (user+PID+mount
   namespace, CONTRACT v1.2) it cannot see other processes, `<run>/work/private/` (key, scenario, scene, graph
   log) or `episode.json`; without it (`ROBOLOOP_ISOLATION=none`, no user namespaces) it could read the key
-  (its path is also a sim parameter), sign forged truth and edit the graph log. The HMAC raises the bar
+  (its path is also a sim parameter), decrypt and forge truth and edit the graph log. The sealing raises the bar
   against spoofing over the ROS domain; it is not uid isolation (separate uid / SROS2 is v2).
 - `/robot_description` (topic) names the scene path; the scene is in `<work>/private` (hidden by the
   sandbox) and is deleted with `world.json` once the controllers are spawned.
 - In-code overrides of protected parameters (`self.p[...] = ...` after reading) are not caught by
-  `protected_drift`; `motion_limits` catches faster motion, `belief_matches_truth`/truth checks catch the
-  result. Non-speed keys (`place_tolerance_m`, `min_grasp_opening`) have no behavioural backstop beyond truth.
+  `protected_drift` (nor would a live `ros2 param dump` see them: the ROS parameter is unchanged).
+  Backstops: `motion_limits` (speed keys), the 18 mm placement bound (`place_tolerance_m`), truth checks.
+  `min_grasp_opening` only matters through its effect on the result.
 - `no_truth_access` is a grep of added lines; obfuscated topic names evade it. The runtime guards are
   `truth_authentic` and `graph_integrity`.
 - `real_attempt` heuristics: `place_blocked` accepts any ABORTED arm goal near the goal; `grasp_at_told` any

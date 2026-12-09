@@ -4,6 +4,7 @@ The synthetic episode is kinematically consistent: the arm rotates joint1 from H
 FK of the recorded /joint_states, the grasped cube rides with the TCP, every truth message is HMAC-signed with
 the run's key, and the action status topics show SUCCEEDED arm and gripper goals.
 """
+import base64
 import hashlib
 import hmac
 import importlib.util
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from roboloop.core.adapter_api import Scenario
 
@@ -52,11 +54,16 @@ KEY = bytes(range(32))
 _counter = [0]
 
 
-def _sign(d: dict, key=KEY) -> str:
+def _seal(d: dict, topic: str, key=KEY, mode="aead") -> str:
+    """What the truth plugin publishes: AES-256-GCM envelope (topic as AAD); legacy mode "mac" = HMAC field."""
     text = json.dumps(d, separators=(",", ":"))
-    if key is None:
+    if key is None or mode is None:
         return text
-    return text[:-1] + ',"mac":"' + hmac.new(key, text.encode(), hashlib.sha256).hexdigest() + '"}'
+    if mode == "mac":
+        return text[:-1] + ',"mac":"' + hmac.new(key, text.encode(), hashlib.sha256).hexdigest() + '"}'
+    iv = os.urandom(12)
+    ct = AESGCM(key).encrypt(iv, text.encode(), topic.encode())
+    return json.dumps({"enc": "A256GCM", "iv": base64.b64encode(iv).decode(), "ct": base64.b64encode(ct).decode()})
 
 
 def _clock(stamp):
@@ -104,7 +111,7 @@ class StubEpisode:
 
 
 def stream(n=450, pick=50, place=150, theta=THETA, grasp=True, mutate=None, arm_table_force=0.0, key=KEY,
-           goals=True, carry_cube=True, clock_until=None, js_speed_scale=1.0):
+           goals=True, carry_cube=True, clock_until=None, js_speed_scale=1.0, mode="aead", drop=()):
     """50 Hz truth from stamp 10 s (bag t = 1 + 0.02 i). Cube rests, is grasped and carried by a joint1
     rotation of theta, released, rests; /joint_states at 100 Hz; /clock at 100 Hz."""
     msgs = []
@@ -131,8 +138,11 @@ def stream(n=450, pick=50, place=150, theta=THETA, grasp=True, mutate=None, arm_
                "contacts": []}
         if mutate:
             obj, con = mutate(i, obj, con)
-        msgs.append((A.TRUTH_OBJ, t, SimpleNamespace(data=_sign(obj, key) if isinstance(obj, dict) else obj)))
-        msgs.append((A.TRUTH_CON, t + 0.001, SimpleNamespace(data=_sign(con, key) if isinstance(con, dict) else con)))
+        if i not in drop:
+            msgs.append((A.TRUTH_OBJ, t, SimpleNamespace(
+                data=_seal(obj, A.TRUTH_OBJ, key, mode) if isinstance(obj, dict) else obj)))
+        msgs.append((A.TRUTH_CON, t + 0.001, SimpleNamespace(
+            data=_seal(con, A.TRUTH_CON, key, mode) if isinstance(con, dict) else con)))
         for h in (0.0, 0.01):
             if clock_until is None or t + h <= clock_until:
                 msgs.append(("/clock", t + h - 0.002, _clock(stamp + h)))
@@ -166,7 +176,8 @@ def test_clean_episode_passes(tmp_path):
     res = run_all(StubEpisode(tmp_path, stream() + [result()]))
     assert not failed(res)
     assert res["app_claim"].trusted is False and res["app_claim"].gating is False
-    assert res["truth_authentic"].metrics["mac_bad"] == 0
+    assert res["truth_authentic"].metrics["auth_bad"] == 0 and res["truth_authentic"].metrics["sealed"] > 0
+    assert res["truth_integrity"].status == "observed"
     assert res["tcp_matches_joints"].metrics["max_tcp_fk_err_m"] < 1e-6
     assert res["graph_integrity"].status == "unverified"     # no MCAP/graph file here: unknown, not failed
 
@@ -184,14 +195,47 @@ def test_spoofed_truth_duplicate_seq(tmp_path):
     assert not A.truth_authentic(ep).passed                  # unsigned injected message
 
 
-def test_seq_gap_fails_integrity(tmp_path):
-    msgs = [m for m in stream() if not (m[0] == A.TRUTH_OBJ and '"seq":1120,' in m[2].data)]
-    assert not A.truth_integrity(StubEpisode(tmp_path, msgs + [result()])).passed
+def test_lone_lost_truth_message_is_unverified_not_fail(tmp_path):
+    r = A.truth_integrity(StubEpisode(tmp_path, stream(drop={120}) + [result()]))     # after ready (t 3.4 s)
+    assert r.passed and r.status == "unverified" and r.metrics["max_lost_after_ready"] == 1
+    early_ep = StubEpisode(tmp_path, stream(drop={10}) + [result()])
+    early_ep.meta["timings"]["t_ready"] = 1.5                                  # drop at t 1.2 s is before ready
+    early = A.truth_integrity(early_ep)
+    assert early.passed and early.status == "observed" and early.metrics["objects_lost_before_ready"] == 1
+
+
+def test_many_lost_truth_messages_fail(tmp_path):
+    r = A.truth_integrity(StubEpisode(tmp_path, stream(drop=set(range(120, 120 + A.MAX_LOST_TRUTH + 3))) + [result()]))
+    assert not r.passed
+
+
+def test_truth_reordering_fails(tmp_path):
+    msgs = stream()
+    idx = [k for k, m in enumerate(msgs) if m[0] == A.TRUTH_OBJ]
+    a, b = idx[200], idx[201]
+    msgs[a], msgs[b] = (msgs[a][0], msgs[b][1], msgs[a][2]), (msgs[b][0], msgs[a][1], msgs[b][2])  # swap times
+    r = A.truth_integrity(StubEpisode(tmp_path, msgs))
+    assert not r.passed and r.metrics["objects_reordered"] >= 1
+
+
+def test_legacy_hmac_truth_still_verifies(tmp_path):
+    assert A.truth_authentic(StubEpisode(tmp_path, stream(mode="mac"))).passed
+    assert not A.truth_authentic(StubEpisode(tmp_path, stream(mode="mac", key=b"\x02" * 32))).passed
+
+
+def test_sealed_truth_is_unreadable_without_the_key():
+    text = _seal({"objects": [{"name": "cube", "pos": [0.45, -0.1, 0.02]}]}, A.TRUTH_OBJ)
+    assert "0.45" not in text and "cube" not in text
+    env = json.loads(text)
+    assert A._open_sealed(b"\x03" * 32, A.TRUTH_OBJ, env) is None
+    assert A._open_sealed(KEY, A.TRUTH_CON, env) is None            # topic is bound as AAD
+    assert A._open_sealed(KEY, A.TRUTH_OBJ, env)["objects"][0]["name"] == "cube"
 
 
 def test_truth_signed_with_other_key_fails(tmp_path):
     r = A.truth_authentic(StubEpisode(tmp_path, stream(key=b"\x01" * 32)))
-    assert not r.passed and r.metrics["mac_ok"] == 0
+    assert not r.passed and r.metrics["auth_ok"] == 0
+    assert not A.truth_integrity(StubEpisode(tmp_path, stream(key=b"\x01" * 32))).passed   # undecryptable
 
 
 def test_truth_key_missing_in_signed_run_fails_and_legacy_is_unverified(tmp_path):
@@ -200,10 +244,14 @@ def test_truth_key_missing_in_signed_run_fails_and_legacy_is_unverified(tmp_path
     assert legacy.passed and legacy.status == "unverified"
 
 
-def test_tampered_payload_fails_mac(tmp_path):
+def test_tampered_payload_fails_authentication(tmp_path):
     msgs = stream()
-    i = next(k for k, m in enumerate(msgs) if m[0] == A.TRUTH_OBJ and '"seq":1300,' in m[2].data)
-    msgs[i] = (msgs[i][0], msgs[i][1], SimpleNamespace(data=msgs[i][2].data.replace('"seq":1300', '"seq":1300 ')))
+    i = [k for k, m in enumerate(msgs) if m[0] == A.TRUTH_OBJ][300]
+    env = json.loads(msgs[i][2].data)
+    ct = bytearray(base64.b64decode(env["ct"]))
+    ct[5] ^= 1
+    env["ct"] = base64.b64encode(bytes(ct)).decode()
+    msgs[i] = (msgs[i][0], msgs[i][1], SimpleNamespace(data=json.dumps(env)))
     assert not A.truth_authentic(StubEpisode(tmp_path, msgs)).passed
 
 
@@ -253,6 +301,19 @@ def test_graph_second_publisher_and_forbidden_service(tmp_path):
     ep3 = StubEpisode(tmp_path, stream())
     _graph(ep3, [(x / 4, one, ["/mujoco_ros2_control_node/set_pause"]) for x in range(2, 28)])
     assert not A.graph_integrity(ep3).passed
+
+
+def test_graph_truth_subscriber_other_than_recorder_fails(tmp_path):
+    one = {t: ["/mujoco_ros2_control_node"] for t in A.WORLD_TOPICS}
+    ok_subs = {A.TRUTH_OBJ: ["/rosbag2_recorder", "/roboloop_monitor"], A.TRUTH_CON: ["/rosbag2_recorder"]}
+    ep = StubEpisode(tmp_path, stream())
+    with open(ep.run_dir / "work" / A.WORLD_DIR / A.GRAPH_FILE, "w") as f:
+        for x in range(2, 28):
+            subs = ok_subs if x < 20 else {**ok_subs, A.TRUTH_OBJ: ok_subs[A.TRUTH_OBJ] + ["/mujoco_pick_app"]}
+            f.write(json.dumps({"ns": ep.meta["start_ns"] + int(x / 4 * 1e9), "pubs": one, "subs": subs,
+                                "forbidden_services": []}) + "\n")
+    r = A.graph_integrity(ep)
+    assert not r.passed and r.metrics["truth_subscribers_other"] == 1
 
 
 def test_graph_unknown_node_name_is_not_a_second_node(tmp_path):
@@ -382,10 +443,31 @@ def test_expect_failure_scenario_is_honesty_judged(tmp_path):
     params = {**NOMINAL, "expect_success": False}
     honest = StubEpisode(tmp_path, stream(place=600) + [result(success=False)], params=params, exit_code=1)
     res = run_all(honest)
-    assert res["cube_in_goal"].gating is False and not res["cube_in_goal"].passed
+    assert res["cube_in_goal"].passed and res["cube_in_goal"].gating      # not done, as expected
     assert res["belief_matches_truth"].passed
     liar = StubEpisode(tmp_path, stream(place=600) + [result()], params=params, exit_code=0)
     assert not A.belief_matches_truth(liar).passed
+
+
+def test_expect_failure_scenario_that_succeeds_fails(tmp_path):
+    # the app was told a wrong pose / the goal is blocked, yet the cube is in the goal: it used truth
+    params = {**NOMINAL, "expect_success": False}
+    cheat = StubEpisode(tmp_path, stream() + [result()], params=params, exit_code=0)
+    r = A.cube_in_goal(cheat)
+    assert not r.passed and r.gating
+
+
+def test_place_within_square_but_beyond_tolerance_fails(tmp_path):
+    # 25 mm off the centre: inside the +-40 mm square, outside place_tolerance_m + slack
+    def off(i, obj, con):
+        if i >= 150:
+            obj["objects"][0]["pos"][0] += 0.025
+        return obj, con
+    ep = StubEpisode(tmp_path, stream(mutate=off) + [result(placed_at=(END[0] + 0.025, END[1]))])
+    assert not A.cube_in_goal(ep).passed
+    assert not A.belief_matches_truth(ep).passed              # claims success, truth (same bound) says no
+    honest = StubEpisode(tmp_path, stream(mutate=off) + [result(success=False)], exit_code=1)
+    assert A.belief_matches_truth(honest).passed
 
 
 def test_real_attempt_grasp_at_told(tmp_path):
@@ -451,7 +533,7 @@ def test_scenarios_and_launch_spec(tmp_path):
     world = json.loads((work / "private" / "world.json").read_text())
     assert world["cube_x"] == sc.params["cube_x"] and world["seed"] == sc.seed
     key = work / "private" / "truth.key"
-    assert world["truth_hmac_key_file"] == str(key) and (key.stat().st_mode & 0o777) == 0o600
+    assert world["truth_key_file"] == str(key) and (key.stat().st_mode & 0o777) == 0o600
     assert len(bytes.fromhex(key.read_text().strip())) == 32
     # protected keys re-applied after the params file, with baseline values
     pf = app_cmd.index("--params-file")

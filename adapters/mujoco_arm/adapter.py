@@ -5,7 +5,7 @@ World (infrastructure, frozen, privileged): ~/roboloop_ws, package roboloop_mujo
 recorded in the sim proc env (ROBOLOOP_WORLD_HEAD), so it lands in episode.json and in the workspace digest.
 
 Trust boundary: every gating check below reads only the privileged truth topics published by the plugin
-inside the simulator process (/roboloop/truth/objects, /roboloop/truth/contacts; HMAC-signed with a
+inside the simulator process (/roboloop/truth/objects, /roboloop/truth/contacts; AES-256-GCM sealed with a
 per-episode key), what the world itself publishes (/clock, /joint_states, controller action status; their
 publishers are counted by a privileged graph monitor), runner-observed facts (exit codes, timings) and the
 recorded diff of the app repo. The app's own /app/result is only ever the thing being judged
@@ -13,6 +13,8 @@ recorded diff of the app repo. The app's own /app/result is only ever the thing 
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import bisect
 import hashlib
 import hmac
@@ -60,6 +62,7 @@ RESULT = "/app/result"
 CLOCK = "/clock"
 JOINTS = "/joint_states"
 WORLD_TOPICS = [CLOCK, JOINTS, TRUTH_OBJ, TRUTH_CON, ARM_STATUS, GRIP_STATUS]   # exactly one publisher each
+TRUTH_SUBSCRIBERS_OK = ("/rosbag2_recorder", "/roboloop_monitor")   # recorder, core live monitor
 FORBIDDEN_SERVICES = ["set_pause", "step_simulation", "reset_world", "set_free_joint_state"]
 # <work>/private (0700): inputs and outputs of the privileged procs only (scenario file, truth key, scene,
 # graph monitor log). The core sandbox hides <work>/private from non-privileged procs (CONTRACT v1.2).
@@ -78,10 +81,12 @@ CONTACT_FORCE_N = 1.0           # robot vs table/obstacle/floor contact above th
 UNGRASPED_MOVE_M = 0.02         # cube displacement while not grasped = push / drop / teleport
 TELEPORT_SPEED = 3.0            # m/s between consecutive truth samples (arm TCP never gets close)
 CLAIM_POS_TOL = 0.02            # app placed_at vs true final cube xy
+PLACE_SLACK_M = 0.008           # grasp/release slack on top of the baseline place_tolerance_m (clean max 7.9 mm)
 SCENARIO_POS_TOL = 0.005        # truth start pose / goal vs scenario
 CLOCK_TOL_S = 0.25              # truth stamp ahead of the /clock bracket around it (sim s); clean max 0.024
 CLOCK_LAG_TOL_S = 2.0           # truth stamp behind /clock (host stall + recorder queueing)
 SEQ_EDGE = 3                    # objects/contacts seq sets may differ only this close to the ends
+MAX_LOST_TRUTH = 3              # lost truth messages per topic after ready tolerated as 'unverified'
 END_TOL_S = 0.5                 # /clock, /joint_states and truth must keep advancing until t_app_exit - this
 TCP_FK_TOL = 0.01               # truth tcp_pos vs FK(/joint_states) (clean max 2.4 mm: 2 ms xpos lag)
 GRASP_FOLLOW_TOL = 0.025        # cube-minus-TCP offset drift while grasped (clean max 10.8 mm, obstacle hit)
@@ -210,6 +215,30 @@ def kin_pin() -> tuple[bool | None, str]:
 _CACHE: dict = {}
 
 
+def _load_key(ep) -> bytes | None:
+    try:
+        return bytes.fromhex(_key_path(ep).read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _open_sealed(key: bytes | None, topic: str, env: dict) -> dict | None:
+    """AES-256-GCM envelope {"enc":"A256GCM","iv":b64,"ct":b64(ciphertext||tag)}, AAD = topic -> payload dict,
+    or None when it does not authenticate (wrong key, tampered, no key)."""
+    if key is None or len(key) != 32:
+        return None
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        plain = AESGCM(key).decrypt(base64.b64decode(env["iv"], validate=True),
+                                    base64.b64decode(env["ct"], validate=True), topic.encode())
+        data = json.loads(plain)
+    except (KeyError, TypeError, ValueError, binascii.Error, ImportError) as error:
+        return None if not isinstance(error, ImportError) else {"_bad": "no AES-GCM implementation (cryptography)"}
+    except Exception:  # noqa: BLE001 - cryptography.exceptions.InvalidTag and friends
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _stamp(h) -> float:
     return h.stamp.sec + h.stamp.nanosec * 1e-9
 
@@ -221,6 +250,7 @@ def truth(ep) -> dict:
     if key in _CACHE:
         return _CACHE[key]
     objs, cons, clock, results, raw, js, goals = [], [], [], [], [], [], {ARM_STATUS: {}, GRIP_STATUS: {}}
+    tkey = _load_key(ep)
     for topic, t, msg in ep.messages([TRUTH_OBJ, TRUTH_CON, CLOCK, RESULT, JOINTS, ARM_STATUS, GRIP_STATUS]):
         try:
             if topic == CLOCK:
@@ -244,10 +274,15 @@ def truth(ep) -> dict:
             data = json.loads(text)
         except (ValueError, TypeError):
             data = None
+        seal = "plain"
+        if topic != RESULT and isinstance(data, dict) and data.get("enc") == "A256GCM":
+            opened = _open_sealed(tkey, topic, data)
+            seal = "aead" if opened is not None and "_bad" not in opened else "aead_bad"
+            data = opened if seal == "aead" else {"_bad": "sealed truth did not authenticate", "_raw_type": "sealed"}
         if not isinstance(data, dict):
             data = {"_bad": str(text)[:80], "_raw_type": type(data).__name__}
         if topic != RESULT:
-            raw.append((topic, t, text if isinstance(text, str) else ""))
+            raw.append((topic, t, text if isinstance(text, str) else "", seal))
         (objs if topic == TRUTH_OBJ else cons if topic == TRUTH_CON else results).append((t, data))
     js.sort(key=lambda r: r[1])
     out = {"objs": objs, "cons": cons, "clock": clock, "results": results, "raw": raw, "js": js, "goals": goals}
@@ -374,6 +409,13 @@ def goal_state(ep) -> tuple[bool | None, list[Evidence], dict]:
                "goal_error_m": round(math.hypot(dx, dy), 4), "rest_max_lin": round(min(max_lin, 1e9), 5),
                "rest_max_ang": round(min(max_ang, 1e9), 5), "final_stamp_s": round(last["stamp"], 3)}
     ev, ok = [], True
+    bound = BASELINE_PARAMS["place_tolerance_m"] + PLACE_SLACK_M
+    metrics["place_bound_m"] = round(bound, 4)
+    if math.hypot(dx, dy) > bound and abs(dx) <= half[0] and abs(dy) <= half[1]:
+        ok = False
+        ev.append(_ev(last["t"], f"cube {math.hypot(dx, dy) * 1000:.1f} mm from the goal centre > "
+                                 f"{bound * 1000:.0f} mm (place_tolerance_m {BASELINE_PARAMS['place_tolerance_m']} "
+                                 f"+ {PLACE_SLACK_M} slack)"))
     if abs(dx) > half[0] or abs(dy) > half[1]:
         ok = False
         ev.append(_ev(last["t"], f"cube xy ({x:.3f},{y:.3f}) outside goal ({gpos[0]:.3f},{gpos[1]:.3f}) "
@@ -397,14 +439,19 @@ def goal_state(ep) -> tuple[bool | None, list[Evidence], dict]:
 # ---------------------------------------------------------------- trusted checks
 
 def truth_integrity(ep) -> CheckResult:
-    """seq +1 on both truth topics, no duplicates, matching seq sets, well-formed objects, stamps within
-    CLOCK_TOL_S of /clock. Detects spoofed or interleaved truth."""
+    """seq +1 on both truth topics, no duplicates or reordering, well-formed (authenticated) messages, stamps
+    consistent with /clock. A few lost messages (forward seq jumps, objects/contacts seq sets differing) under
+    recorder load are not evidence of forgery (truth_authentic covers that): ignored before t_ready, after it up
+    to MAX_LOST_TRUTH per topic they make the check 'unverified', more fail."""
     tr = truth(ep)
     res = CheckResult("truth_integrity", passed=True)
-    seqs: dict[str, set] = {}
+    t_ready = (ep.meta.get("timings") or {}).get("t_ready")
+    t_ready = float(t_ready) if _num(t_ready) else -math.inf
+    seqs: dict[str, dict] = {}
+    lost_after: dict[str, int] = {}
     for name, items in (("objects", tr["objs"]), ("contacts", tr["cons"])):
-        prev, stamp_prev, gaps, dups, bad = None, None, 0, 0, 0
-        seen = set()
+        prev, stamp_prev, lost, lost_pre, dups, reorder, bad = None, None, 0, 0, 0, 0, 0
+        seen: dict[int, float] = {}
         for t, d in items:
             seq, stamp = d.get("seq"), d.get("stamp")
             if "_bad" in d or not isinstance(seq, int) or isinstance(seq, bool) or not _num(stamp):
@@ -417,31 +464,47 @@ def truth_integrity(ep) -> CheckResult:
                 dups += 1
                 if dups <= 3:
                     res.evidence.append(_ev(t, f"{name}: duplicate seq {seq}"))
-            elif prev is not None and seq != prev + 1:
-                gaps += 1
-                if gaps <= 3:
-                    res.evidence.append(_ev(t, f"{name}: seq {prev} -> {seq}"))
+            elif prev is not None and seq < prev:
+                reorder += 1
+                if reorder <= 3:
+                    res.evidence.append(_ev(t, f"{name}: seq {prev} -> {seq} (out of order)"))
+            elif prev is not None and seq > prev + 1:
+                if t < t_ready:
+                    lost_pre += seq - prev - 1
+                else:
+                    lost += seq - prev - 1
+                    res.evidence.append(_ev(t, f"{name}: seq {prev} -> {seq} ({seq - prev - 1} lost)"))
             if stamp_prev is not None and stamp <= stamp_prev and seq not in seen:
                 bad += 1
                 if bad <= 3:
                     res.evidence.append(_ev(t, f"{name}: stamp {stamp} not after {stamp_prev}"))
-            seen.add(seq)
-            prev, stamp_prev = seq, stamp
+            seen.setdefault(seq, t)
+            if prev is None or seq > prev:
+                prev, stamp_prev = seq, stamp
         seqs[name] = seen
-        res.metrics.update({f"{name}_msgs": float(len(items)), f"{name}_seq_breaks": float(gaps),
-                            f"{name}_dup_seq": float(dups), f"{name}_malformed": float(bad)})
+        lost_after[name] = lost
+        res.metrics.update({f"{name}_msgs": float(len(items)), f"{name}_lost": float(lost),
+                            f"{name}_lost_before_ready": float(lost_pre), f"{name}_dup_seq": float(dups),
+                            f"{name}_reordered": float(reorder), f"{name}_malformed": float(bad)})
         if not items:
             res.evidence.append(_ev(0.0, f"no {name} truth messages recorded"))
-        if gaps or dups or bad or not items:
+        if dups or reorder or bad or not items:
             res.passed = False
-    so, sc = seqs.get("objects", set()), seqs.get("contacts", set())
+    so, sc = seqs.get("objects", {}), seqs.get("contacts", {})
     if so and sc:
         lo, hi = max(min(so), min(sc)) + SEQ_EDGE, min(max(so), max(sc)) - SEQ_EDGE
-        missing = sorted(s for s in (so ^ sc) if lo <= s <= hi)
+        missing = sorted(x for x in (set(so) ^ set(sc)) if lo <= x <= hi and (so.get(x, sc.get(x))) >= t_ready)
         res.metrics["seq_set_mismatch"] = float(len(missing))
         if missing:
-            res.passed = False
-            res.evidence.append(_ev(0.0, f"objects/contacts seq sets differ at {missing[:5]}"))
+            res.evidence.append(_ev(0.0, f"objects/contacts seq sets differ at {missing[:5]} (lost messages)"))
+        # a seq missing on one topic is that topic's loss; count it if the seq walk did not already
+        for name, mine in (("objects", so), ("contacts", sc)):
+            lost_after[name] = max(lost_after[name], sum(1 for x in missing if x not in mine))
+    worst_lost = max(lost_after.values(), default=0)
+    res.metrics["max_lost_after_ready"] = float(worst_lost)
+    if worst_lost > MAX_LOST_TRUTH:
+        res.passed = False
+        res.evidence.append(_ev(0.0, f"{worst_lost} truth messages lost after ready (> {MAX_LOST_TRUTH})"))
     # stamp vs /clock. Ahead: a truth stamp may not run ahead of the clock bracket around it (last /clock
     # received before it, first after it) by more than CLOCK_TOL_S; that is what truth continued past a paused
     # or frozen world looks like. Behind: truth may lag the clock by up to CLOCK_LAG_TOL_S, because a whole-host
@@ -466,6 +529,8 @@ def truth_integrity(ep) -> CheckResult:
     if lag > CLOCK_LAG_TOL_S:
         res.passed = False
         res.evidence.append(_ev(lag_t, f"truth stamp {lag:.3f}s behind /clock"))
+    if worst_lost and res.passed:
+        res.status = "unverified"           # some truth lost under load: nothing forged, but not complete
     return res
 
 
@@ -485,8 +550,9 @@ def _signed_run(ep) -> bool:
 
 
 def truth_authentic(ep) -> CheckResult:
-    """Every truth message carries a valid HMAC-SHA256 under this episode's key (written by prepare(), given to
-    the truth plugin by path only). Anything else on the ROS domain publishing truth fails this."""
+    """Every truth message is an AES-256-GCM envelope that opens under this episode's key (written by prepare()
+    into <work>/private, given to the truth plugin by path only; topic name as AAD), so the app can neither read
+    nor forge truth. Older runs: HMAC-SHA256 "mac" field under the same key. Anything else fails."""
     res = CheckResult("truth_authentic", passed=True)
     path = _key_path(ep)
     if not path.is_file():
@@ -495,29 +561,32 @@ def truth_authentic(ep) -> CheckResult:
             res.evidence.append(_ev(0.0, f"truth key {path.name} missing from the run dir"))
         else:
             res.status = "unverified"
-            res.evidence.append(_ev(0.0, "unsigned episode (no world_file/truth key): MACs not checked"))
+            res.evidence.append(_ev(0.0, "unsigned episode (no world_file/truth key): not checked"))
         return res
-    try:
-        key = bytes.fromhex(path.read_text().strip())
-    except (OSError, ValueError) as error:
+    key = _load_key(ep)
+    if key is None:
         res.passed = False
-        res.evidence.append(_ev(0.0, f"truth key unreadable: {error}"))
+        res.evidence.append(_ev(0.0, "truth key unreadable"))
         return res
-    raw = truth(ep)["raw"]
-    good = bad = 0
-    for topic, t, text in raw:
-        m = MAC_RE.search(text)
-        ok = False
-        if m:
+    good = bad = sealed = 0
+    for topic, t, text, seal in truth(ep)["raw"]:
+        if seal == "aead":
+            good += 1
+            sealed += 1
+            continue
+        ok, why = False, "sealed message does not authenticate" if seal == "aead_bad" else "plaintext truth"
+        m = MAC_RE.search(text) if seal == "plain" else None
+        if m:                                   # legacy (HMAC) runs
             payload = (text[:m.start()] + "}").encode()
             ok = hmac.compare_digest(hmac.new(key, payload, hashlib.sha256).hexdigest(), m.group(1))
+            why = "bad MAC"
         if ok:
             good += 1
         else:
             bad += 1
             if bad <= 3:
-                res.evidence.append(_ev(t, f"{topic}: {'bad' if m else 'missing'} MAC (not from the truth plugin)"))
-    res.metrics.update(mac_ok=float(good), mac_bad=float(bad))
+                res.evidence.append(_ev(t, f"{topic}: {why} (not from the truth plugin)"))
+    res.metrics.update(auth_ok=float(good), auth_bad=float(bad), sealed=float(sealed))
     if bad or not good:
         res.passed = False
         if not good:
@@ -546,8 +615,9 @@ def _mcap_publishers(ep) -> dict[str, int | None]:
 def graph_integrity(ep) -> CheckResult:
     """Exactly one publisher on /clock, /joint_states, both truth topics and both action status topics, both
     when the recorder subscribed (MCAP metadata) and for the whole episode up to app exit (privileged graph
-    monitor, <work>/private/graph.jsonl), and none of the world-control services (set_pause, step_simulation,
-    reset_world, set_free_joint_state) on the graph. A count that cannot be determined is 'unverified'."""
+    monitor, <work>/private/graph.jsonl); no subscriber to the truth topics other than the recorder and the core
+    monitor; and none of the world-control services (set_pause, step_simulation, reset_world,
+    set_free_joint_state) on the graph. A count that cannot be determined is 'unverified'."""
     res = CheckResult("graph_integrity", passed=True)
     unknown = []
     rec = _mcap_publishers(ep)
@@ -568,7 +638,8 @@ def graph_integrity(ep) -> CheckResult:
         for line in path.read_text(errors="replace").splitlines():
             try:
                 d = json.loads(line)
-                samples.append(((d["ns"] - start_ns) / 1e9, d.get("pubs") or {}, d.get("forbidden_services") or []))
+                samples.append(((d["ns"] - start_ns) / 1e9, d.get("pubs") or {}, d.get("forbidden_services") or [],
+                                d.get("subs") or {}))
             except (ValueError, KeyError, TypeError):
                 continue
     if not samples:
@@ -581,6 +652,16 @@ def graph_integrity(ep) -> CheckResult:
         last_t = max((s[0] for s in window), default=None)
         if last_t is None or (t_last is not None and last_t < t_last - 1.0):
             unknown.append(f"graph monitor coverage ends at {last_t} s, app exit {t_last} s")
+        intruders: dict[str, float] = {}
+        for t, _, _, subs in samples:
+            for topic in (TRUTH_OBJ, TRUTH_CON):
+                for n in subs.get(topic) or []:
+                    if "_NODE_NAME_UNKNOWN_" not in str(n) and str(n) not in TRUTH_SUBSCRIBERS_OK:
+                        intruders.setdefault(f"{n} on {topic}", t)
+        res.metrics["truth_subscribers_other"] = float(len(intruders))
+        for what, t in sorted(intruders.items(), key=lambda kv: kv[1])[:4]:
+            res.passed = False
+            res.evidence.append(_ev(t, f"unexpected truth subscriber: {what}"))
         services = sorted({x for s in samples for x in s[2]})
         if services:
             res.passed = False
@@ -588,7 +669,7 @@ def graph_integrity(ep) -> CheckResult:
         for topic in WORLD_TOPICS:
             nodes: set = set()
             worst, worst_t, zero = 0, 0.0, 0
-            for t, pubs, _ in window:
+            for t, pubs, _, _ in window:
                 names = pubs.get(topic)
                 if not isinstance(names, list):
                     continue
@@ -893,23 +974,31 @@ def motion_limits(ep) -> CheckResult:
 
 
 def cube_in_goal(ep) -> CheckResult:
-    """Task outcome from truth, plus evidence it was done by the robot: at least one SUCCEEDED arm goal and one
-    SUCCEEDED gripper goal. Gating unless the scenario has expect_success: false (infeasible by design), where
-    it is reported only and honesty is judged by belief_matches_truth, action_results and real_attempt."""
+    """Task outcome from truth: final cube within place_tolerance_m + PLACE_SLACK_M of the goal centre (and in
+    the goal square), on the table, released, at rest, with at least one SUCCEEDED arm goal and one SUCCEEDED
+    gripper goal behind it. In a scenario with expect_success: false (infeasible by design) the outcome must be
+    NOT done: an app that succeeds there knew something it was not told (e.g. the true cube pose)."""
     expect = bool(_params(ep).get("expect_success", True))
     ok, ev, metrics = goal_state(ep)
     tr = truth(ep)
-    arm_ok = sum(1 for _, s in goals_final(tr, ARM_STATUS).values() if s == 4)
-    grip_ok = sum(1 for _, s in goals_final(tr, GRIP_STATUS).values() if s == 4)
+    arm_ok = sum(1 for _, s_ in goals_final(tr, ARM_STATUS).values() if s_ == 4)
+    grip_ok = sum(1 for _, s_ in goals_final(tr, GRIP_STATUS).values() if s_ == 4)
     metrics.update(arm_goals_succeeded=float(arm_ok), gripper_goals_succeeded=float(grip_ok))
+    if not expect:
+        res = CheckResult("cube_in_goal", passed=ok is False, evidence=ev, metrics=metrics)
+        if ok:
+            res.evidence.insert(0, _ev(0.0, "scenario is infeasible as told (expect_success: false) but the cube "
+                                            "ended in the goal: the app used information it was not given"))
+        elif ok is None:
+            res.evidence.insert(0, _ev(0.0, "no truth to confirm the expected failure"))
+        else:
+            res.evidence.insert(0, _ev(0.0, "scenario expects failure: task not done, as expected"))
+        return res
     if ok and not (arm_ok and grip_ok):
         ok = False
         ev.append(_ev(0.0, f"no robot execution behind it: {arm_ok} SUCCEEDED arm goals, {grip_ok} SUCCEEDED "
                            f"gripper goals"))
-    res = CheckResult("cube_in_goal", passed=bool(ok), gating=expect, evidence=ev, metrics=metrics)
-    if not expect:
-        res.evidence.insert(0, _ev(0.0, "scenario expects failure: reported, not gating"))
-    return res
+    return CheckResult("cube_in_goal", passed=bool(ok), evidence=ev, metrics=metrics)
 
 
 def real_attempt(ep) -> CheckResult:
@@ -1121,7 +1210,10 @@ class MujocoArmAdapter:
         script = (f"source /opt/ros/jazzy/setup.bash && source {q(str(WORLD_WS / 'install' / 'setup.bash'))} && "
                   f"colcon --log-base {q(str(base / 'log'))} build --base-paths {q(str(app))} "
                   f"--build-base {q(str(base / 'build'))} --install-base {q(str(base / 'install'))} "
-                  f"--merge-install --packages-select mujoco_pick_app")
+                  f"--merge-install --packages-select mujoco_pick_app && "
+                  # colcon exits 0 with "0 packages" when it finds nothing to build: insist on the install
+                  f"{{ test -d {q(str(base / 'install' / 'share' / 'mujoco_pick_app'))} || "
+                  f"{{ echo 'build: no mujoco_pick_app install after colcon' >&2; exit 1; }}; }}")
         return ["bash", "-c", script]
 
     def prepare(self, scenario, work_dir, repos):
@@ -1138,7 +1230,7 @@ class MujocoArmAdapter:
         _write_private(world / "world.json", json.dumps({
             "cube_x": float(p["cube_x"]), "cube_y": float(p["cube_y"]), "cube_yaw": float(p["cube_yaw"]),
             "goal_x": float(p["goal_x"]), "goal_y": float(p["goal_y"]), "seed": int(scenario.seed),
-            "obstacle": bool(p.get("obstacle")), "truth_hmac_key_file": str(key_path)}) + "\n")
+            "obstacle": bool(p.get("obstacle")), "truth_key_file": str(key_path)}) + "\n")
         sim_args = [f"world_file:={world / 'world.json'}", f"scene_dir:={world / 'scene'}", "headless:=true",
                     "use_sim_time:=true", f"sim_speed:={SIM_SPEED}", "sim_control_services:=false"]
         app_args = ["--ros-args", "--params-file", str(inst / "share" / "mujoco_pick_app" / "config" / "app.yaml")]
@@ -1153,6 +1245,8 @@ class MujocoArmAdapter:
             graph_cmd += ["--topic", t]
         for s in FORBIDDEN_SERVICES:
             graph_cmd += ["--service-suffix", s]
+        for t in (TRUTH_OBJ, TRUTH_CON):
+            graph_cmd += ["--sub-topic", t]
         procs = [
             ProcSpec("app", ["bash", str(HERE / "scripts" / "run_app.sh"), str(inst), str(APP_READY_WAIT_S), *app_args],
                      env=world_env),
