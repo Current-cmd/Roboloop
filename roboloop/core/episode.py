@@ -147,7 +147,11 @@ def execute(adapter, adapter_dir: Path | None, scenario, runs_dir: Path, overrid
         (run_dir / "logs").mkdir(exist_ok=True)
         (run_dir / "logs" / "roboloop.log").write_text(traceback.format_exc())
     if area is not None:
-        isolate.collect_area(area, run_dir)
+        try:
+            isolate.collect_area(area, run_dir)
+        except Exception as error:  # noqa: BLE001 - area preserved; never abort a verify over it
+            meta.setdefault("infra_error", f"collecting the episode area {area} failed: {type(error).__name__}: {error}")
+            meta["area"] = str(area)
     write_meta(run_dir, disk(meta))
     if not meta.get("infra_error") and not meta.get("build_failed"):
         try:

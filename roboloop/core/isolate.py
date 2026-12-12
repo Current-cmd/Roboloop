@@ -76,38 +76,47 @@ def new_area(runs_dir: Path) -> Path:
     return area
 
 
+def _merge(src: Path, dest: Path) -> None:
+    """Move src into dest. Directories merge recursively; any other collision (e.g. launch's `latest`
+    symlink written by both the app and a privileged `ros2 launch`) keeps both: src as <name>.<n>."""
+    if not dest.exists() and not dest.is_symlink():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(src, dest)
+        return
+    if src.is_dir() and not src.is_symlink() and dest.is_dir() and not dest.is_symlink():
+        for child in sorted(src.iterdir()):
+            _merge(child, dest / child.name)
+        src.rmdir()
+        return
+    n = 1
+    while (dest.parent / f"{dest.name}.{n}").exists() or (dest.parent / f"{dest.name}.{n}").is_symlink():
+        n += 1
+    os.replace(src, dest.parent / f"{dest.name}.{n}")
+
+
 def collect_area(area: Path, run_dir: Path) -> None:
-    """Move the area's contents into the run dir (same filesystem) and remove it. Idempotent."""
+    """Move the area's contents into the run dir (same filesystem) and remove it. Idempotent. On error
+    the rest of the area stays where it is (the caller makes the episode infra_error)."""
     if not area.is_dir():
         return
     moves = [("work", run_dir / "work"), ("tmp", run_dir / "tmp"), ("ros_home", run_dir / "ros_home"),
              ("ros_log", run_dir / "logs" / "ros"), ("bag", run_dir / "bag"),
              ("core/ros_log", run_dir / "logs" / "ros"), ("core/tmp", run_dir / "tmp"),
-             ("core/ros_home", run_dir / "ros_home")]
+             ("core/ros_home", run_dir / "ros_home"), ("logs", run_dir / "logs")]
     for name, dest in moves:
         src = area / name
         if not src.exists():
             continue
-        if dest.is_symlink():
+        if dest.is_symlink() and not dest.exists() or (dest.is_symlink() and dest.resolve() == src.resolve()):
             dest.unlink()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.is_dir() and not any(dest.iterdir()):
-            dest.rmdir()
-        if dest.exists():
-            shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
-            shutil.rmtree(src, ignore_errors=True)
-        else:
-            os.replace(src, dest)
-    for log in sorted((area / "logs").glob("*")) if (area / "logs").is_dir() else []:
-        (run_dir / "logs").mkdir(parents=True, exist_ok=True)
-        os.replace(log, run_dir / "logs" / log.name)
+        _merge(src, dest)
     shutil.rmtree(area, ignore_errors=True)
 
 
 def masked_roots(runs_dir: Path, root: Path) -> list[tuple[Path, str]]:
     """Host paths replaced by an empty tmpfs inside the sandbox (mode), parents before children."""
     home = Path.home()
-    roots = [(Path("/tmp"), "1777"), (runs_dir, "755"), (root / ".scratch", "755"), (root / "sealed", "000"),
+    roots = [(Path("/tmp"), "1777"), (Path("/var/tmp"), "1777"), (runs_dir, "755"), (root / ".scratch", "755"), (root / "sealed", "000"),
              (home / ".cache" / "roboloop", "755"), (home / ".ros", "000"), (CGROUP_FS, "000"),
              (Path(f"/run/user/{os.getuid()}"), "000")]
     return sorted(((p.resolve(), m) for p, m in roots), key=lambda pm: len(pm[0].parts))
@@ -164,7 +173,7 @@ def _cgroup_reason(mode: str) -> str | None:
 def _userns_reason(mode: str) -> str | None:
     if mode == "none":
         return "disabled (ROBOLOOP_ISOLATION=none)"
-    for tool in ("unshare", "setpriv"):
+    for tool in ("unshare", "setpriv", "findmnt", "mountpoint"):
         if not shutil.which(tool):
             return f"{tool} not found"
     try:
@@ -215,8 +224,9 @@ def scope_prefix(token: str, index: int, name: str) -> list[str]:
 def sandbox_prefix(area: Path, runs_dir: Path, root: Path, ro_paths=()) -> list[str]:
     """unshare + mount-setup wrapper; the proc's argv follows. pid 1 forwards SIGINT/SIGTERM to the proc.
 
-    Inside: the Roboloop tree is read-only; /tmp, the runs dir, Roboloop/.scratch, sealed/,
-    ~/.cache/roboloop, ~/.ros, /sys/fs/cgroup and /run/user/<uid> are replaced by empty tmpfs; then the
+    Inside: every mount is read-only ($HOME, the Roboloop tree, ...); /tmp and /var/tmp are private
+    writable tmpfs; the runs dir, Roboloop/.scratch, sealed/, ~/.cache/roboloop, ~/.ros, /sys/fs/cgroup
+    and /run/user/<uid> are replaced by empty tmpfs; then the
     area's work/tmp/ros_home/ros_log are bound back read-write and ro_paths read-only (only those inside a
     mask; everything else is visible anyway); <area>/work/private is hidden. Nothing in this script names
     the run dir (it is pid 1's argv, readable inside)."""
@@ -234,7 +244,11 @@ def sandbox_prefix(area: Path, runs_dir: Path, root: Path, ro_paths=()) -> list[
     lines = ["set -e"]
     for n, (src, _) in enumerate(binds, start=3):
         lines.append(f"exec {n}<{q(str(src))}")
-    lines += [f"mount -c --rbind {q(str(root))} {q(str(root))}", f"mount -c -o remount,ro,bind {q(str(root))}"]
+    # No persistent writable filesystem: every mount read-only ($HOME included; snap squashfs already is),
+    # except /proc, /sys, /dev and /dev/shm (FastDDS needs the host's /dev/shm for discovery with
+    # ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST; files left there are removed at teardown, clean_shm).
+    lines.append('for t in $(findmnt -rno TARGET); do case "$t" in /proc|/proc/*|/sys|/sys/*|/dev|/dev/*) ;; '
+                 '*) mount -c -o remount,ro,bind "$t" 2>/dev/null || true ;; esac; done')
     for path, mode in masks:
         lines.append(f"[ ! -d {q(str(path))} ] || mount -t tmpfs -o mode={mode},size=8m roboloop {q(str(path))}")
     for n, (src, rw) in enumerate(binds, start=3):
@@ -244,14 +258,14 @@ def sandbox_prefix(area: Path, runs_dir: Path, root: Path, ro_paths=()) -> list[
         else:
             lines += [f"mkdir -p {q(str(src.parent))}", f": > {t}"]
         lines.append(f"mount -c --bind /proc/self/fd/{n} {t}")
-        if not rw:
-            lines.append(f"mount -c -o remount,ro,bind {t}")
+        # a bind inherits the source mount's read-only flag (everything was remounted ro above)
+        lines.append(f"mount -c -o remount,{'rw' if rw else 'ro'},bind {t}")
     private = q(str(area / "work" / "private"))
     lines.append(f"[ ! -d {private} ] || mount -t tmpfs -o mode=000,size=4k roboloop {private}")
     for n in range(3, 3 + len(binds)):
         lines.append(f"exec {n}<&-")
     for path, mode in masks:
-        if mode != "1777":
+        if mode != "1777":   # /tmp and /var/tmp stay writable (private, gone with the namespace)
             lines.append(f"! mountpoint -q {q(str(path))} || mount -c -o remount,ro,bind {q(str(path))}")
     lines += ['cd "$(pwd -P)" 2>/dev/null || cd /',
               "set +e",
@@ -371,6 +385,56 @@ class Members:
 
 
 # ---------------------------------------------------------------- teardown
+
+SHM = Path("/dev/shm")
+
+
+def _held_inodes() -> set[tuple[int, int]]:
+    """(dev, inode) of /dev/shm files any readable live process has open or mapped."""
+    held = set()
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        paths = set()
+        with contextlib.suppress(OSError):
+            for line in (entry / "maps").read_text().splitlines():
+                if "/dev/shm/" in line:
+                    paths.add(line[line.index("/dev/shm/"):].replace(" (deleted)", ""))
+        with contextlib.suppress(OSError):
+            for fd in (entry / "fd").iterdir():
+                with contextlib.suppress(OSError):
+                    target = os.readlink(fd)
+                    if target.startswith("/dev/shm/"):
+                        paths.add(target)
+        for path in paths:
+            with contextlib.suppress(OSError):
+                st = os.stat(path)
+                held.add((st.st_dev, st.st_ino))
+    return held
+
+
+def clean_shm(since: float, shm: Path = SHM) -> list[str]:
+    """Remove files in the host /dev/shm that this user created at/after `since` (epoch s) and that no live
+    process holds: a sandboxed app must not carry state from one episode to the next through /dev/shm.
+    Live DDS segments of other processes are held (mapped) and stay."""
+    if not shm.is_dir():
+        return []
+    held = _held_inodes()
+    removed = []
+    for f in shm.iterdir():
+        try:
+            st = f.lstat()
+            if st.st_uid != os.getuid() or st.st_ctime < since - 1.0 or (st.st_dev, st.st_ino) in held:
+                continue
+            if f.is_dir() and not f.is_symlink():
+                shutil.rmtree(f)
+            else:
+                f.unlink()
+            removed.append(f.name)
+        except OSError:
+            continue
+    return removed
+
 
 def kill_slice(token: str, timeout_s: float = 5.0) -> tuple[list[str], list[int]]:
     """SIGKILL everything left in the episode's slice; return (names killed, pids still alive)."""

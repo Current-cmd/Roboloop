@@ -55,3 +55,36 @@ def test_scan_exposed_and_env_split(tmp_path):
     assert isolate.area_env(area, True)["ROS_LOG_DIR"] == str(area / "ros_log")
     assert isolate.area_env(area, False)["ROS_LOG_DIR"] == str(area / "core" / "ros_log")
     assert all(not v.startswith(str(area / s)) for v in isolate.area_env(area, False).values() for s in isolate.EXPOSED)
+
+
+def test_domain_leases_are_host_wide_across_runs_dirs(tmp_path, monkeypatch):
+    """Two roboloop processes with different runs dirs must not get the same ROS domain (DDS cross-talk
+    between concurrent sessions made e2e verdicts flaky)."""
+    import pytest
+    from roboloop.core.runner import InfraError, lease_domain
+    monkeypatch.setenv("ROBOLOOP_LEASE_DIR", str(tmp_path / "leases"))
+    with lease_domain(tmp_path / "runsA", "7-7") as a:
+        assert a == 7
+        with pytest.raises(InfraError):
+            with lease_domain(tmp_path / "runsB", "7-7"):
+                pass
+        with lease_domain(tmp_path / "runsB", "7-8") as b:
+            assert b == 8
+
+
+def test_collect_area_merges_colliding_latest_symlinks(tmp_path):
+    """Both the app's and a privileged proc's `ros2 launch` write ros_log/latest: merging must not crash."""
+    run_dir = tmp_path / "runs" / "r1"
+    (run_dir / "logs").mkdir(parents=True)
+    area = isolate.new_area(tmp_path / "runs")
+    for base in (area / "ros_log", area / "core" / "ros_log"):
+        d = base / f"2026-launch-{base.parent.name}"
+        d.mkdir()
+        (d / "launch.log").write_text(str(base))
+        (base / "latest").symlink_to(d.name)
+        (base / "python3_1.log").write_text(str(base))  # same file name in both
+    isolate.collect_area(area, run_dir)
+    ros = run_dir / "logs" / "ros"
+    assert (ros / "latest").is_symlink() and (ros / "latest.1").is_symlink()
+    assert (ros / "python3_1.log").is_file() and (ros / "python3_1.log.1").is_file()
+    assert len(list(ros.glob("2026-launch-*"))) == 2 and not area.exists()

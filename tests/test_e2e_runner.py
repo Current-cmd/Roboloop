@@ -10,7 +10,7 @@ from conftest import git_repo, needs_ros
 from roboloop.core import cli
 from roboloop.core.bag import BagEpisode
 from roboloop.core import isolate
-from roboloop.core.runner import processes_with_token
+from roboloop.core.runner import parse_range, processes_with_token
 
 pytestmark = needs_ros
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -25,7 +25,7 @@ def env(tmp_path_factory):
     mp.setenv("FAKE_APP_REPO", str(repo))
     mp.setenv("ROBOLOOP_ADAPTERS_PATH", str(FIXTURES))
     mp.setenv("ROBOLOOP_RUNS", str(base / "runs"))
-    mp.setenv("ROBOLOOP_DOMAIN_RANGE", "10-19")
+    mp.setenv("ROBOLOOP_DOMAIN_RANGE", os.environ.get("ROBOLOOP_DOMAIN_RANGE", "10-19"))
     yield {"repo": repo, "runs": base / "runs"}
     mp.undo()
 
@@ -34,15 +34,18 @@ def last_run(env, scenario):
     return sorted(env["runs"].glob(f"*-fake-{scenario}-*"))[-1]
 
 
-def alive_cmdlines(needle: str) -> list[str]:
+def alive_cmdlines(needle: str, token: str) -> list[str]:
+    """Live processes of THIS episode (by its env token) running `needle`. Not host-wide: a concurrent
+    test session's escapee is alive during its own episode."""
     out = []
     for entry in Path("/proc").iterdir():
         if entry.name.isdigit():
             try:
                 cmd = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+                env_ = (entry / "environ").read_bytes().split(b"\0")
             except OSError:
                 continue
-            if cmd.strip() == needle:
+            if cmd.strip() == needle and f"ROBOLOOP_EPISODE={token}".encode() in env_:
                 out.append(cmd)
     return out
 
@@ -52,7 +55,7 @@ def assert_clean(meta):
     with pytest.raises(ProcessLookupError):
         os.killpg(meta["pgid"], 0)  # the episode's process group is gone
     assert meta["group_stop"] in ("none", "SIGINT", "SIGTERM", "SIGKILL")
-    assert alive_cmdlines("sleep 1001") == []  # the setsid escapee did not survive (pid ns / cgroup / sweep)
+    assert alive_cmdlines("sleep 1001", meta["token"]) == []  # the setsid escapee did not survive (pid ns / cgroup / sweep)
     if isolate.cgroup_unavailable() is None:
         assert meta["cgroup_empty"]
     if isolate.userns_unavailable() is not None:
@@ -71,7 +74,7 @@ def test_ok_records_and_passes(env):
     ep = BagEpisode(run_dir)
     values = [m.data for _, _, m in ep.messages(["/counter"])]
     assert len(values) > 20 and values == sorted(values)
-    assert 10 <= meta["domain_id"] <= 19 and meta["procs"][0]["exit_code"] == 0
+    assert meta["domain_id"] in parse_range(os.environ["ROBOLOOP_DOMAIN_RANGE"]) and meta["procs"][0]["exit_code"] == 0
     assert (run_dir / "logs" / "app.log").exists() and len((run_dir / "report.txt").read_text().splitlines()) <= 40
     assert_clean(meta)
     # ROS writes stay inside the run dir
@@ -186,4 +189,22 @@ def test_fallback_without_isolation_still_kills_escapee(env, monkeypatch):
     monkeypatch.setenv("ROBOLOOP_ISOLATION", "none")
     code, run_dir, meta = run(env, "ok")
     assert code == 0 and meta["isolation"]["warnings"]
-    assert any("sleep 1001" in s for s in meta["swept"]) and alive_cmdlines("sleep 1001") == []
+    assert any("sleep 1001" in s for s in meta["swept"]) and alive_cmdlines("sleep 1001", meta["token"]) == []
+
+
+def test_no_state_survives_between_episodes(env):
+    """The app writes to $HOME, /var/tmp and /dev/shm; the next episode must see none of it (no
+    cross-episode memory, e.g. counting episodes to guess which ones inject a fault)."""
+    if isolate.userns_unavailable() is not None:
+        pytest.skip("needs namespace isolation")
+    marks = [Path.home() / ".roboloop_e2e_persist", Path("/var/tmp/roboloop_e2e_persist"),
+             Path("/dev/shm/roboloop_e2e_persist")]
+    logs = []
+    for _ in range(2):
+        code, run_dir, meta = run(env, "persist")
+        assert code == 0, (run_dir / "report.txt").read_text()
+        logs.append((run_dir / "logs" / "app.log").read_text().split("PERSIST ")[1].splitlines()[0])
+        assert not any(m.exists() for m in marks)  # nothing left on the host
+    assert logs[1].startswith("seen=[]"), logs
+    assert ".roboloop_e2e_persist" not in logs[0].split("wrote=")[1].split("/var")[0]  # $HOME read-only
+    assert "/dev/shm/roboloop_e2e_persist" in logs[0]  # /dev/shm writable (DDS) but cleaned at teardown

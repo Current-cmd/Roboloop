@@ -218,3 +218,18 @@ def test_privileged_procs(tmp_path):
     assert after.passed  # clean exit after the app finished
     none = privileged_procs(ep_for(tmp_path, counter([1]), procs=[app], timings=t))
     assert none.passed and none.status == "unverified"
+
+
+def test_report_names_all_failing_gating_checks_and_first_lines():
+    from roboloop.core.adapter_api import Evidence
+    from roboloop.core.report import MAX_LINES, format_report
+    many = [CheckResult(f"c{i}", passed=True) for i in range(20)]
+    bad = [CheckResult("stack_integrity", passed=False, evidence=[Evidence(1.0, f"key line {j}") for j in range(9)]),
+           CheckResult("other", passed=False, evidence=[Evidence(2.0, f"other {j}") for j in range(9)]),
+           CheckResult("late", passed=False, evidence=[Evidence(3.0, "the line that used to be hidden")])]
+    text = format_report({"ready": True, "stalled": True}, many + bad, "stalled")
+    lines = text.splitlines()
+    assert len(lines) <= MAX_LINES
+    assert "also failing (gating): stack_integrity, other, late" in text
+    assert "key line 0" in text and "other 0" in text and "the line that used to be hidden" in text
+    assert "more evidence line(s) in report.json" in text

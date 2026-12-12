@@ -98,6 +98,23 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
 - Ledger rows carry `prev` = sha256 of the previous line (chain starts after the existing 180 rows).
 - ReadyProbe.cmd: one probe at a time, backoff 0.2 s doubling to 2 s, env `ROBOLOOP_READY_REMAINING_S`
   (seconds left before ready timeout) so a probe may block internally; output in `logs/ready_probe.log`.
+- Round 4:
+  - Domain leases are host-wide per user (`$XDG_RUNTIME_DIR/roboloop/leases`, else
+    `/tmp/roboloop-leases-<uid>`; `ROBOLOOP_LEASE_DIR` overrides), no longer `<runs>/.leases`: two roboloop
+    processes with different runs dirs (e.g. concurrent pytest sessions) shared domains and mixed DDS
+    traffic, which flipped verdicts.
+  - collect_area merges colliding entries (both the app's and a privileged `ros2 launch` write
+    `ros_log/latest`): directories merge, other collisions are kept as `<name>.<n>`. If collecting still
+    fails, the episode is infra_error with the area kept (`episode.json` `area`); a verify carries on.
+  - No persistent writable filesystem in the sandbox: every mount is remounted read-only ($HOME included);
+    `/tmp` and `/var/tmp` are private tmpfs. `/dev/shm` stays the host's (FastDDS discovery with
+    `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` fails with a private one, tested), and at teardown every file
+    this user created there during the episode that no live process holds is removed (`shm_removed`).
+  - `verify` (dev and `--heldout`) runs scenario x k in a random order; the seed (os.urandom) is recorded
+    only in the aggregate ledger row (`order_seed`). The first episode in that order builds.
+  - Report: when the label is not `check_failed:*` (e.g. `stalled`), a line `also failing (gating): ...`
+    names every failing gating check; evidence shows the first line of every failing check before any
+    second lines, then a count of what was left out.
 - Round 3: only sandboxed procs get the exposed area's `ros_log`/`ros_home`/`tmp`; the recorder, core
   monitor, ready probe and privileged procs get `<area>/core/*`, which the sandbox never sees (the
   recorder's log names the bag path). The recorder writes the bag to `<area>/bag` (moved to `<run>/bag`).
@@ -131,6 +148,8 @@ adds `catch(...)`/`except: pass`/ignored return patterns; non-gating warning).
   and call any service; adapters' truth/graph checks must cover that.
 - `<work_dir>` is visible (read-write) to the app: per-run truth files belong in `<work_dir>/private/`.
 - Paths of exposed repos/installs are visible as strings (e.g. a mutant worktree named after the mutant).
+- `/dev/shm` is shared with the host (DDS). Files are cleaned at teardown, but an app could still signal
+  across episodes by deleting or modifying pre-existing files there.
 - Without user namespaces (e.g. AppArmor `kernel.apparmor_restrict_unprivileged_userns` enforcing),
   privileged procs can be signalled; `privileged_procs` then catches SIGSTOP/kill after the fact.
 

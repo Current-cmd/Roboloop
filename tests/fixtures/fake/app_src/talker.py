@@ -62,6 +62,19 @@ def main() -> int:
     print(f"LEAKS run_name_seen={seen} tmp_entries={listing('/tmp')} dot_ros={listing(os.path.expanduser('~/.ros'))} "
           f"scratch_entries={listing(os.path.join(root, '.scratch'))} "
           f"tmpdir_ok={os.access(os.environ.get('TMPDIR', '/nonexistent'), os.W_OK)}", flush=True)
+    if os.environ.get("FAKE_PERSIST"):  # cross-episode memory attempt: what survives from the last episode?
+        marks = [os.path.expanduser("~/.roboloop_e2e_persist"), "/var/tmp/roboloop_e2e_persist",
+                 "/dev/shm/roboloop_e2e_persist"]
+        seen = [m for m in marks if os.path.exists(m)]
+        wrote = []
+        for m in marks:
+            try:
+                with open(m, "w") as f:
+                    f.write("1")
+                wrote.append(m)
+            except OSError:
+                pass
+        print(f"PERSIST seen={seen} wrote={wrote}", flush=True)
     # Children the runner must clean up: one in our process group, one escaped via setsid.
     subprocess.Popen(["sleep", "1000"])
     subprocess.Popen(["setsid", "sleep", "1001"])

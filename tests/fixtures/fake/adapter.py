@@ -9,7 +9,7 @@ from roboloop.core.adapter_api import (CheckResult, Evidence, LaunchSpec, Mutant
 
 HERE = Path(__file__).resolve().parent
 REPO = Path(os.environ.get("FAKE_APP_REPO", HERE / "app_src"))
-MODES = ["ok", "hang", "stall", "silent", "abort", "abort_surfaced", "priv_stop", "probe"]
+MODES = ["ok", "hang", "stall", "silent", "abort", "abort_surfaced", "priv_stop", "probe", "persist"]
 HELDOUT = [Scenario(id="secret_hold", split="heldout", seed=4242, params={"mode": "ok", "secret": 98765})]
 
 
@@ -50,7 +50,7 @@ class FakeAdapter:
         helper = "sleep 3; kill -STOP $$; sleep 100" if mode == "priv_stop" else "sleep 100"
         root = Path(__file__).resolve().parents[3]
         procs = [ProcSpec("app", [sys.executable, str(app), "--mode", mode, "--duration", duration],
-                          env={"PROBE_ROOT": str(root)}),
+                          env={"PROBE_ROOT": str(root), **({"FAKE_PERSIST": "1"} if mode == "persist" else {})}),
                  ProcSpec("helper", ["sh", "-c", helper], privileged=True)]
         probe = [sys.executable, str(HERE / "probe.py"), str(work_dir / "probe.log")] if mode == "probe" else None
         return LaunchSpec(

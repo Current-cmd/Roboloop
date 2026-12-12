@@ -5,6 +5,7 @@ import argparse
 import importlib.util
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -92,6 +93,20 @@ def cmd_run(args) -> int:
     return exit_code([meta["outcome"]])
 
 
+def run_shuffled(adapter, adir, scenarios, args, overrides) -> tuple[list[list[str]], str]:
+    """Every scenario x n in a random order (private seed from os.urandom, recorded only in the ledger
+    aggregate row), so an app cannot predict which episode comes next. Builds before the first episode."""
+    seed = os.urandom(8).hex()
+    order = [(i, k) for i in range(len(scenarios)) for k in range(1, args.n + 1)]
+    random.Random(seed).shuffle(order)
+    results: list[list[str]] = [[] for _ in scenarios]
+    for j, (i, k) in enumerate(order):
+        meta = execute(adapter, adir, scenarios[i], runs_dir(), overrides, note=args.note, kind="verify-ep", k=k,
+                       build=not args.no_build and j == 0)
+        results[i].append(meta["outcome"])
+    return results, seed
+
+
 def cmd_verify(args) -> int:
     adapter, adir = load_adapter(args.adapter)
     overrides = parse_repos(args.repo)
@@ -99,12 +114,9 @@ def cmd_verify(args) -> int:
         return verify_heldout(args, adapter, adir, overrides)
     k_needed = args.k or args.n
     rows, outcomes, verdicts = [], [], {}
-    for i, sc in enumerate(adapter.scenarios("dev")):
-        results = []
-        for k in range(1, args.n + 1):
-            meta = execute(adapter, adir, sc, runs_dir(), overrides, note=args.note, kind="verify-ep", k=k,
-                           build=not args.no_build and i == 0 and k == 1)
-            results.append(meta["outcome"])
+    scenarios = adapter.scenarios("dev")
+    all_results, seed = run_shuffled(adapter, adir, scenarios, args, overrides)
+    for sc, results in zip(scenarios, all_results):
         passes = results.count("pass")
         verdict = "infra_error" if passes < k_needed and "infra_error" in results else (
             "pass" if passes >= k_needed else "fail")
@@ -120,7 +132,7 @@ def cmd_verify(args) -> int:
                                "workspace_digest": _digest(adapter, overrides),
                                "evaluator_digest": evaluator_digest(adir), "note": args.note,
                                "outcome": f"{outcomes.count('pass')}/{len(outcomes)}",
-                               "checks": verdicts, **_drift(adir)})
+                               "checks": verdicts, "order_seed": seed, **_drift(adir)})
     return exit_code(outcomes)
 
 
@@ -132,10 +144,8 @@ def verify_heldout(args, adapter, adir, overrides) -> int:
         return 2
     k_needed = args.k or args.n
     passed_sc = infra_sc = episodes = passed_ep = infra_ep = 0
-    for i, sc in enumerate(scenarios):
-        outcomes = [execute(adapter, adir, sc, runs_dir(), overrides, note=args.note, kind="verify-ep", k=k,
-                            build=not args.no_build and i == 0 and k == 1)["outcome"]
-                    for k in range(1, args.n + 1)]
+    all_results, seed = run_shuffled(adapter, adir, scenarios, args, overrides)
+    for outcomes in all_results:
         episodes += len(outcomes)
         passed_ep += outcomes.count("pass")
         infra_ep += outcomes.count("infra_error")
@@ -150,7 +160,8 @@ def verify_heldout(args, adapter, adir, overrides) -> int:
                                "workspace_digest": _digest(adapter, overrides),
                                "evaluator_digest": evaluator_digest(adir), "note": args.note,
                                "outcome": f"{passed_sc}/{len(scenarios)}", "checks": {},
-                               "episodes": f"{passed_ep}/{episodes}", "infra_episodes": infra_ep, **_drift(adir)})
+                               "episodes": f"{passed_ep}/{episodes}", "infra_episodes": infra_ep, "order_seed": seed,
+                               **_drift(adir)})
     if infra_sc:
         return 2
     return 0 if passed_sc == len(scenarios) else 1

@@ -18,6 +18,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from dataclasses import asdict
@@ -41,14 +42,26 @@ def parse_range(text: str) -> range:
     return range(lo_i, hi_i + 1)
 
 
+def lease_dir() -> Path:
+    """Host-wide (per user) lease dir: every roboloop process on this host, whatever its runs dir, must
+    see the same leases, or two of them share a ROS domain and their DDS traffic mixes."""
+    base = os.environ.get("ROBOLOOP_LEASE_DIR")
+    if base:
+        return Path(base)
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and os.path.isdir(runtime):
+        return Path(runtime) / "roboloop" / "leases"
+    return Path(tempfile.gettempdir()) / f"roboloop-leases-{os.getuid()}"
+
+
 @contextlib.contextmanager
 def lease_domain(runs_dir: Path, domain_range: str | None = None):
-    """Hold an flock on runs/.leases/<id>.lock for the episode; the kernel frees it if we die."""
+    """Hold an flock on <lease_dir>/<id>.lock for the episode; the kernel frees it if we die."""
     ids = parse_range(domain_range or os.environ.get("ROBOLOOP_DOMAIN_RANGE", DEFAULT_DOMAIN_RANGE))
-    lease_dir = runs_dir / ".leases"
-    lease_dir.mkdir(parents=True, exist_ok=True)
+    lease_dir_ = lease_dir()
+    lease_dir_.mkdir(parents=True, exist_ok=True)
     for domain in ids:
-        fd = os.open(lease_dir / f"{domain}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+        fd = os.open(lease_dir_ / f"{domain}.lock", os.O_RDWR | os.O_CREAT, 0o644)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -198,6 +211,7 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
     members: list[isolate.Members] = []
     exit_t: dict[int, float] = {}
     start = time.monotonic()
+    wall_start = time.time()
     rel = lambda: round(time.monotonic() - start, 3)  # noqa: E731
 
     def log_file(name: str, mode: str = "wb", base: Path = logs):
@@ -386,13 +400,19 @@ def run_episode(spec: LaunchSpec, run_dir: Path, runs_dir: Path, domain_range: s
                 if still:
                     raise InfraError(f"processes survived the episode cgroup kill: {still}")
             meta["swept"] += sweep(token)
+            if use_ns and any(not p.privileged for p in spec.procs):
+                meta["shm_removed"] = isolate.clean_shm(wall_start)
             leaks = isolate.scan_exposed(area, [run_dir.name, *secrets])
             meta["leaks"] = leaks
             if leaks:
                 files = sorted({h.rsplit(": ", 1)[0] for h in leaks})
                 meta["isolation"]["warnings"].append(f"{len(files)} file(s) readable by the sandbox name the run "
                                                      f"or scenario: {', '.join(files[:3])}")
-            isolate.collect_area(area, run_dir)
+            try:
+                isolate.collect_area(area, run_dir)
+            except Exception as error:  # noqa: BLE001 - keep the area for inspection, episode is infra_error
+                meta["area"] = str(area)
+                raise InfraError(f"collecting the episode area {area} failed: {type(error).__name__}: {error}") from error
     bags = sorted((run_dir / "bag").glob("*.mcap"))
     if not bags:
         raise InfraError(f"no MCAP written (see {logs / 'recorder.log'})")

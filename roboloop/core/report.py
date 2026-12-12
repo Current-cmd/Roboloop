@@ -25,6 +25,10 @@ def format_report(meta: dict, results: list[CheckResult], outcome: str, errors: 
     ]
     if meta.get("infra_error"):
         lines.append(f"infra error: {meta['infra_error']}"[:200])
+    gating_fails = [r.name for r in results if r.gating and r.trusted and not r.passed]
+    if gating_fails and not outcome.startswith("check_failed:"):
+        # the label is the first applicable outcome (e.g. stalled); still name every failing gating check
+        lines.append(f"also failing (gating): {', '.join(gating_fails)}"[:200])
     for w in (meta.get("isolation") or {}).get("warnings", []):
         lines.append(f"warning: {w}"[:200])
     for e in errors or []:
@@ -39,17 +43,26 @@ def format_report(meta: dict, results: list[CheckResult], outcome: str, errors: 
         flags = ",".join(f for f, on in (("untrusted", not r.trusted), ("non-gating", not r.gating),
                                          ("unverified", r.status == "unverified")) if on)
         lines.append(f"{r.name:<22} {'PASS' if r.passed else 'FAIL':<6} {flags:<12} {_metrics(r.metrics)}".rstrip())
-    detail = []
-    for r in results:
-        if not r.passed:
-            for ev in r.evidence[:4]:
-                detail.append(f"  {r.name} t={ev.t:.1f}s: {ev.msg}"[:160])
-            if len(r.evidence) > 4:
-                detail.append(f"  {r.name}: ... {len(r.evidence) - 4} more in report.json")
+    # Evidence: first the first line of every failing check (gating first), then more lines while room lasts.
+    failing = sorted((r for r in results if not r.passed), key=lambda r: not (r.gating and r.trusted))
     tail = [f"run dir: {meta.get('run_dir', '?')}"]
     room = MAX_LINES - len(lines) - len(tail)
-    if len(detail) > room:
-        detail = detail[: max(room - 1, 0)] + ["  ... (truncated, see report.json)"]
+    picked: list[list[str]] = [[] for _ in failing]
+    used, depth = 0, 0
+    while used < room and any(len(r.evidence) > depth for r in failing) and depth < 4:
+        for idx, r in enumerate(failing):
+            if depth < len(r.evidence) and used < room:
+                ev = r.evidence[depth]
+                picked[idx].append(f"  {r.name} t={ev.t:.1f}s: {ev.msg}"[:160])
+                used += 1
+        depth += 1
+    detail = [line for group in picked for line in group]
+    hidden = sum(len(r.evidence) for r in failing) - len(detail)
+    if hidden > 0 and detail:
+        if len(lines) + len(detail) + len(tail) >= MAX_LINES:
+            detail = detail[:-1]
+            hidden += 1
+        detail.append(f"  ... {hidden} more evidence line(s) in report.json")
     return "\n".join((lines + detail + tail)[:MAX_LINES])
 
 
