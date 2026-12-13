@@ -26,6 +26,9 @@ roboloop mutate --adapter apex_mr
 **Controller race.** `run_app.py` polls `/controller_manager/list_controllers` until
 `joint_state_broadcaster`, `left_arm_controller` and `right_arm_controller` are all `active` and
 `/joint_states` is publishing. Only then does it start the launch.
+Since APEX-MR 660ac49 lego_node also waits for its trajectory controllers itself
+(`controller_wait_timeout`, node clock), so a plain single `lego.launch.py` no longer races; the
+wrapper's wait stays because the adapter's privileged stack is started separately.
 
 **Exit code.** `ros2 launch` exits 0 even when lego_node dies. The app proc therefore runs the adapter's
 own `scripts/app.launch.py`, which includes `lego.launch.py` unchanged and registers an `OnProcessExit`

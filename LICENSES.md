@@ -25,3 +25,14 @@ Nothing from ARMATURE (GPL; `reference/rah/backends/armature/`) is used, loaded 
 
 `pyyaml` (MIT), `numpy` (BSD-3-Clause), `mcap` and `mcap-ros2-support` (MIT), installed from PyPI.
 ROS 2 Jazzy packages (`rclpy`, `rosbag2`, `rosidl_runtime_py`) are used from the system install (Apache-2.0).
+
+### APEX-MR test fixtures, MIT
+
+Upstream: github.com/intelligent-control-lab/APEX-MR. Copyright (c) 2025 Intelligent Control Lab, MIT License.
+`adapters/apex_mr/fixtures/kit/` (task, LEGO library and calibration files), `fixtures/outputs/` (a saved
+`adg.txt` and step files produced by APEX-MR) are copies used as frozen test inputs.
+
+### Robot_Digital_Twin URDF, MIT
+
+Upstream: github.com/intelligent-control-lab/Robot_Digital_Twin, MIT License.
+`adapters/apex_mr/fixtures/robot/dual_gp4.urdf` is a generated copy pinned for the kinematic checks.
