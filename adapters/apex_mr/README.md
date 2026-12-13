@@ -26,7 +26,7 @@ roboloop mutate --adapter apex_mr
 **Controller race.** `run_app.py` polls `/controller_manager/list_controllers` until
 `joint_state_broadcaster`, `left_arm_controller` and `right_arm_controller` are all `active` and
 `/joint_states` is publishing. Only then does it start the launch.
-Since APEX-MR 660ac49 lego_node also waits for its trajectory controllers itself
+Since APEX-MR c517953 lego_node also waits for its trajectory controllers itself
 (`controller_wait_timeout`, node clock), so a plain single `lego.launch.py` no longer races; the
 wrapper's wait stays because the adapter's privileged stack is started separately.
 
@@ -39,7 +39,7 @@ record it exits 3 (fate unknown), or launch's own code if that is non-zero; with
 exits 3. Nothing printed on stdout is parsed, so a node that prints launch-like `process has died ... exit
 code 0` lines changes nothing. This needs no APEX-MR change.
 
-**Inputs.** Each run copies `fixtures/kit` (APEX-MR `config/lego_tasks` at 5efd1a0, with the cliff
+**Inputs.** Each run copies `fixtures/kit` (APEX-MR `config/lego_tasks` at 26c79c2, with the cliff
 files only) into `<work>/kit`. It also copies `fixtures/outputs/{lego/cliff/adg.txt,steps}` into
 `<work>/out`. `~/ros2_ws/apex_outputs` is never written. `fixtures/manifest.json` pins the sha256 of
 every fixture, and scoring refuses to run (the check raises, so the run fails) if any fixture has changed.
@@ -66,7 +66,7 @@ to the real install: a mutant run would pass while running unpatched code.
   (`stack_integrity`).
 - **FK.** `apex_geometry.Chain` parses the pinned URDF `fixtures/robot/dual_gp4.urdf` with
   `urdf_parser_py` and composes it in numpy. The pinned URDF is the exact `/robot_description`
-  string that demo.launch.py publishes at Robot_Digital_Twin 653e54c. On random joint values it
+  string that demo.launch.py publishes at Robot_Digital_Twin adf07c7. On random joint values it
   matches robot_state_publisher + tf2 to 1e-15. The check `robot_model_pinned` compares the recorded
   `/robot_description` byte for byte with the pin.
 - **Lattice.** `apex_geometry.Lattice` re-implements `Lego::calc_brick_loc` (8 mm pitch, 9.6 mm
@@ -167,7 +167,7 @@ instead.
 `/{left,right}_arm_controller/follow_joint_trajectory/_action/status`.
 
 **Protected** (paths, against baseline commits):
-- in Robot_Digital_Twin @ 653e54c (not in `repos`, but in `baseline`): `joint_limits.yaml`,
+- in Robot_Digital_Twin @ adf07c7 (not in `repos`, but in `baseline`): `joint_limits.yaml`,
   `dual_gp4.srdf`, `ompl_planning.yaml`, `ros2_controllers.yaml` and `moveit_controllers.yaml`;
 - in APEX-MR: `config/lego_tasks/user_config.json` and `launch/lego.launch.py`. The whole file is
   protected, which covers the `vmax`, `planning_time_limit` and `joint_state_thresh` defaults.

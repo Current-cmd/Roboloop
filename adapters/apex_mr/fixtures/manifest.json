@@ -1,8 +1,8 @@
 {
-  "_doc": "sha256 of every frozen fixture. adg.txt and steps/ come from ~/ros2_ws/apex_outputs (cliff, planned 2026-12-06 with APEX-MR jazzy-port); kit/ is APEX-MR config/lego_tasks at 5efd1a0; robot/dual_gp4.urdf is the /robot_description string published by dual_gp4_moveit_config demo.launch.py (MoveItConfigsBuilder, default xacro args) at Robot_Digital_Twin 653e54c, recorded 2026-12-07; every episode's recorded /robot_description must equal it byte for byte.",
+  "_doc": "sha256 of every frozen fixture. adg.txt and steps/ come from ~/ros2_ws/apex_outputs (cliff, planned 2026-12-06 with APEX-MR jazzy-port); kit/ is APEX-MR config/lego_tasks at 26c79c2; robot/dual_gp4.urdf is the /robot_description string published by dual_gp4_moveit_config demo.launch.py (MoveItConfigsBuilder, default xacro args) at Robot_Digital_Twin adf07c7, recorded 2026-12-07; every episode's recorded /robot_description must equal it byte for byte.",
   "sources": {
-    "apex_mr": "5efd1a0cdfe688f9fb36037388eff39351b57297",
-    "robot_digital_twin": "653e54c67e160416692f23248fa30907d7471132"
+    "apex_mr": "26c79c2508d98c27912ff92c902aea81d8ff869f",
+    "robot_digital_twin": "adf07c7576fdc5cd62139845807bb2c4371c0ad4"
   },
   "files": {
     "kit/assembly_tasks/cliff.json": "ea31fe76bd0cc7880021c1ff4045372475a03427162c0ed3248d6dfa5d60538a",

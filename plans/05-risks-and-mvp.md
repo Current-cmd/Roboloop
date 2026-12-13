@@ -88,7 +88,7 @@ L = likelihood, I = impact, ranked.
 
 **Kill or rethink:**
 
-- **K1 (MVP end):** Recall on known bugs is below 100%. APEX-MR has 2 seeded historical bugs: the default-callback-group client from before 2a8db19, and an ignored execution failure. Nav2 has 2 seeded bugs: an ignored `TaskResult.FAILED` in the mission script, and a narrowed goal tolerance hidden in params.
+- **K1 (MVP end):** Recall on known bugs is below 100%. APEX-MR has 2 seeded historical bugs: the default-callback-group client from before 71b9a95, and an ignored execution failure. Nav2 has 2 seeded bugs: an ignored `TaskResult.FAILED` in the mission script, and a narrowed goal tolerance hidden in params.
 - **K2 (MVP end):** Verdict flake rate above 5% over 10 runs of an unchanged digest, for either adapter.
 - **K3 (MVP end, generality):** Adapter 2 required changes to more than about 10% of core lines, or any domain concept in core. Rethink the boundary before M1.
 - **K4 (M2):** An agent using the loop does not fix one real bug faster than a human with RViz, or more than 30% of runs are infra failures.
