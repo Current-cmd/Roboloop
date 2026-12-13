@@ -1,6 +1,6 @@
 """Dual GP4 cell in Gazebo Harmonic with gz_ros2_control + MoveIt 2 (ROS 2 Jazzy port).
 
-Starts: gz sim (world "default"), robot_state_publisher, the robot spawned from /robot_description,
+Starts: gz sim (world "default"; server only with headless:=true), robot_state_publisher, the robot spawned from /robot_description,
 ros_gz_bridge (/clock and the set_pose service), controller spawners, move_group and RViz. When
 task:=<name> is given, the LEGO baseplates and bricks of that APEX-MR task are spawned as visual-only
 models that lego_node moves via /world/default/set_pose.
@@ -24,6 +24,7 @@ def launch_setup(context):
     share = get_package_share_directory("robot_digital_twin")
     moveit_share = get_package_share_directory("dual_gp4_moveit_config")
     sim = {"use_sim_time": True}
+    headless = lc("headless").lower() in ("true", "1", "yes")
 
     mc = (
         MoveItConfigsBuilder("dual_gp4", package_name="dual_gp4_moveit_config")
@@ -42,7 +43,9 @@ def launch_setup(context):
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(get_package_share_directory("ros_gz_sim"), "launch", "gz_sim.launch.py")),
-            launch_arguments={"gz_args": f"-r -v 2 {lc('world')}", "on_exit_shutdown": "true"}.items(),
+            # headless: server only (-s), no GUI client; --headless-rendering keeps sensors working without a display
+            launch_arguments={"gz_args": f"{'-s --headless-rendering ' if headless else ''}-r -v 2 {lc('world')}",
+                              "on_exit_shutdown": "true"}.items(),
         ),
         Node(package="robot_state_publisher", executable="robot_state_publisher", output="log",
              parameters=[mc.robot_description, sim]),
@@ -65,7 +68,7 @@ def launch_setup(context):
 
     actions.append(Node(package="moveit_ros_move_group", executable="move_group", output="screen",
                         parameters=[mc.to_dict(), sim, {"publish_robot_description_semantic": True}]))
-    if lc("use_rviz").lower() == "true":
+    if lc("use_rviz").lower() == "true" and not headless:
         actions.append(Node(package="rviz2", executable="rviz2", output="log",
                             arguments=["-d", os.path.join(moveit_share, "config", "moveit.rviz")],
                             parameters=[mc.robot_description, mc.robot_description_semantic,
@@ -92,6 +95,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("world", default_value=os.path.join(share, "worlds", "lego_world.sdf")),
         DeclareLaunchArgument("use_rviz", default_value="true"),
+        DeclareLaunchArgument("headless", default_value="false",
+                              description="run gz sim server-only (no GUI) and no RViz, e.g. for CI or Roboloop"),
         DeclareLaunchArgument("task", default_value="", description="APEX-MR task whose bricks to spawn"),
         OpaqueFunction(function=launch_setup),
     ])
