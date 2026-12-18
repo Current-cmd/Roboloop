@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect width="960" height="430" rx="14" fill="#ffffff"/>
+
+  <!-- agent -->
+  <rect x="24" y="150" width="150" height="96" rx="10" fill="#eef2ff" stroke="#6366f1" stroke-width="1.5"/>
+  <text x="99" y="186" text-anchor="middle" font-weight="600" fill="#312e81">Coding agent</text>
+  <text x="99" y="208" text-anchor="middle" font-size="12" fill="#4338ca">edits robot code +</text>
+  <text x="99" y="224" text-anchor="middle" font-size="12" fill="#4338ca">roboloop.app.yaml</text>
+
+  <!-- episode -->
+  <rect x="226" y="40" width="300" height="250" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="376" y="64" text-anchor="middle" font-weight="600" fill="#0f172a">Isolated episode</text>
+  <text x="376" y="82" text-anchor="middle" font-size="11.5" fill="#64748b">own ROS domain · sandbox · cgroup · read-only FS</text>
+  <rect x="246" y="98" width="124" height="70" rx="8" fill="#ecfeff" stroke="#0891b2"/>
+  <text x="308" y="128" text-anchor="middle" font-weight="600" fill="#155e75">App under test</text>
+  <text x="308" y="148" text-anchor="middle" font-size="12" fill="#0e7490">sandboxed</text>
+  <rect x="382" y="98" width="124" height="70" rx="8" fill="#fef3c7" stroke="#d97706"/>
+  <text x="444" y="128" text-anchor="middle" font-weight="600" fill="#92400e">Simulator</text>
+  <text x="444" y="148" text-anchor="middle" font-size="11" fill="#b45309">MuJoCo · Gazebo · mock</text>
+  <rect x="246" y="182" width="260" height="44" rx="8" fill="#fce7f3" stroke="#db2777"/>
+  <text x="376" y="209" text-anchor="middle" font-weight="600" fill="#9d174d">Privileged truth (sealed from the app)</text>
+  <rect x="246" y="236" width="260" height="40" rx="8" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="376" y="261" text-anchor="middle" fill="#334155">Recorder → MCAP bag</text>
+
+  <!-- evaluator -->
+  <rect x="580" y="110" width="170" height="130" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+  <text x="665" y="146" text-anchor="middle" font-weight="600" fill="#065f46">Evaluator</text>
+  <text x="665" y="168" text-anchor="middle" font-size="12" fill="#047857">no LLM · generic checks</text>
+  <text x="665" y="186" text-anchor="middle" font-size="12" fill="#047857">+ adapter checks</text>
+  <text x="665" y="204" text-anchor="middle" font-size="12" fill="#047857">trusted vs self-reported</text>
+  <text x="665" y="222" text-anchor="middle" font-size="12" fill="#047857">k-of-n verdicts</text>
+
+  <!-- ledger -->
+  <rect x="800" y="110" width="136" height="130" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="868" y="146" text-anchor="middle" font-weight="600" fill="#4c1d95">Ledger</text>
+  <text x="868" y="168" text-anchor="middle" font-size="12" fill="#6d28d9">hash-chained</text>
+  <text x="868" y="186" text-anchor="middle" font-size="12" fill="#6d28d9">keyed by workspace</text>
+  <text x="868" y="204" text-anchor="middle" font-size="12" fill="#6d28d9">+ evaluator digest</text>
+
+  <!-- arrows -->
+  <line x1="174" y1="190" x2="240" y2="140" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+  <text x="150" y="132" font-size="12" fill="#475569">roboloop run</text>
+  <line x1="526" y1="175" x2="576" y2="175" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+  <line x1="750" y1="175" x2="796" y2="175" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+  <path d="M665,240 C665,360 99,360 99,252" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+  <text x="382" y="352" text-anchor="middle" font-size="12.5" fill="#475569">report.txt: outcome label + failing check + evidence (dev scenarios only; held-out = counts)</text>
+
+  <!-- adapter strip -->
+  <rect x="226" y="380" width="524" height="36" rx="8" fill="#fff7ed" stroke="#ea580c"/>
+  <text x="488" y="403" text-anchor="middle" font-size="13" fill="#9a3412">Adapter (human-approved): launch · scenarios · ground truth · checks · seeded mutants</text>
+</svg>
