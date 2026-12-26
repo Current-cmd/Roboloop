@@ -10,10 +10,9 @@ import sys
 
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction,
-                            RegisterEventHandler, SetEnvironmentVariable)
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess, OpaqueFunction, RegisterEventHandler,
+                            SetEnvironmentVariable, Shutdown)
 from launch.event_handlers import OnProcessExit
-from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from moveit_configs_utils import MoveItConfigsBuilder
@@ -40,12 +39,20 @@ def launch_setup(context):
         # package://robot_digital_twin/... mesh URIs are resolved through GZ_SIM_RESOURCE_PATH
         SetEnvironmentVariable("GZ_SIM_RESOURCE_PATH",
                                os.path.dirname(share) + os.pathsep + os.environ.get("GZ_SIM_RESOURCE_PATH", "")),
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(
-                os.path.join(get_package_share_directory("ros_gz_sim"), "launch", "gz_sim.launch.py")),
+        # gz sim is started directly rather than through ros_gz_sim's gz_sim.launch.py, which wraps it in
+        # `/bin/sh -c`: when only `ros2 launch` was signalled (kill, timeout, a supervisor) launch signalled
+        # that shell and the gz server under it kept running. Without the shell the signal reaches gz itself.
+        ExecuteProcess(
             # headless: server only (-s), no GUI client; --headless-rendering keeps sensors working without a display
-            launch_arguments={"gz_args": f"{'-s --headless-rendering ' if headless else ''}-r -v 2 {lc('world')}",
-                              "on_exit_shutdown": "true"}.items(),
+            cmd=["gz", "sim", *(["-s", "--headless-rendering"] if headless else []), "-r", "-v", "2", lc("world"),
+                 "--force-version", "8"],
+            name="gazebo", output="screen",
+            # gz_ros2_control and other system plugins are found through LD_LIBRARY_PATH (as ros_gz_sim does)
+            additional_env={"GZ_SIM_SYSTEM_PLUGIN_PATH": os.pathsep.join(
+                p for p in (os.environ.get("GZ_SIM_SYSTEM_PLUGIN_PATH", ""),
+                            os.environ.get("LD_LIBRARY_PATH", "")) if p)},
+            sigterm_timeout="10", sigkill_timeout="5",
+            on_exit=Shutdown(),
         ),
         Node(package="robot_state_publisher", executable="robot_state_publisher", output="log",
              parameters=[mc.robot_description, sim]),
